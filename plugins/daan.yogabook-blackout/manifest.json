@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "daan.yogabook-blackout",
+  "name": "Yoga Book 9i bottom screen",
+  "version": "1.0.0",
+  "author": "daan",
+  "description": "Blacks out the part of the bottom screen under the keyboard (OLED pixels off) and draws the virtual touchpad's outline and buttons",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}

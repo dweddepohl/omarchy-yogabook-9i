@@ -1,0 +1,17 @@
+{
+  "title": "Yoga Book 9i",
+  "haptics": "Touchpad haptics",
+  "haptics.meta": "Tap when you press a click button",
+  "level.0": "Off",
+  "level.1": "Light",
+  "level.2": "Medium",
+  "level.3": "Strong",
+  "osk": "On-screen keyboard",
+  "osk.meta": "On the bottom screen while the keyboard is off it",
+  "osk.off": "Off",
+  "osk.on": "On",
+  "tooltip": "Haptics: %1 · On-screen keyboard: %2",
+  "osk.mode.touchpad": "+ Touchpad",
+  "osk.mode.top": "Top",
+  "osk.mode.bottom": "Bottom"
+}

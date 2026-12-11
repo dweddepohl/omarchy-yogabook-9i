@@ -1,0 +1,29 @@
+[Unit]
+Description=Lenovo Yoga Book 9 virtual touchpad (bottom screen)
+
+[Service]
+RuntimeDirectory=yogabook
+RuntimeDirectoryMode=0755
+# Keep /run/yogabook across restarts: the shell plugin watches files in it.
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/bin/yogabook-touchpad
+Restart=always
+RestartSec=2
+# Needs input devices, uinput, and (haptics) the touch controller's hidraw + serial port.
+DevicePolicy=closed
+DeviceAllow=char-input rw
+DeviceAllow=/dev/uinput rw
+DeviceAllow=char-hidraw rw
+DeviceAllow=char-ttyACM rw
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+# The close key of the on-screen keyboard turns its switch off.
+ReadWritePaths=/var/lib/yogabook
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

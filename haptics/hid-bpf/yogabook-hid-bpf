@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Load the yb9-report80 HID-BPF fixup on the Yoga Book 9 touch controller.
+
+The fixup (yb9-report80.bpf.o, built once by install.sh with hid_id 0) is bound to
+one HID device id, which changes on every boot or re-enumeration. This writes the
+current id into a copy of the object, registers it with bpftool and pins the link
+in /sys/fs/bpf/yb9, then restarts the virtual touchpad so it picks up report 80.
+Does nothing when the running descriptor already declares report 80.
+"""
+import glob, os, shutil, struct, subprocess, sys, tempfile
+
+OBJ = "/usr/local/lib/yogabook/yb9-report80.bpf.o"
+PIN = "/sys/fs/bpf/yb9"
+SYMBOL = b"yb9_report80"
+SIG = bytes([0x85, 0x50, 0x09, 0x51])
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def find_device():
+    for dev in glob.glob("/sys/bus/hid/devices/0003:17EF:6161.*"):
+        try:
+            with open(os.path.join(dev, "uevent")) as f:
+                if any(l.startswith("HID_PHYS=") and l.strip().endswith("/input3") for l in f):
+                    return dev
+        except OSError:
+            pass
+    return None
+
+
+def patch_hid_id(data: bytearray, hid_id: int):
+    """Write hid_id (first int of struct hid_bpf_ops) into the struct_ops variable."""
+    shoff, = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    secs = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    def name(off, strsec):
+        start = secs[strsec][4] + off
+        return bytes(data[start:data.index(0, start)])
+    for sec in secs:
+        if sec[1] != 2:                              # SHT_SYMTAB
+            continue
+        strtab = sec[6]
+        for i in range(sec[5] // 24):
+            st_name, _, _, st_shndx, st_value, _ = struct.unpack_from("<IBBHQQ", data, sec[4] + i * 24)
+            if name(st_name, strtab) == SYMBOL:
+                if name(secs[st_shndx][0], shstrndx) != b".struct_ops.link":
+                    break
+                struct.pack_into("<i", data, secs[st_shndx][4] + st_value, hid_id)
+                return
+    sys.exit(f"{SYMBOL.decode()} not found in {OBJ}")
+
+
+def main():
+    dev = find_device()
+    if dev is None:
+        log("touch controller not present; nothing to do")
+        return 0
+    with open(os.path.join(dev, "report_descriptor"), "rb") as f:
+        if SIG in f.read():
+            log(f"{os.path.basename(dev)}: report 80 already declared")
+            return 0
+    hid_id = int(dev.rsplit(".", 1)[1], 16)
+    if os.path.exists(PIN):                          # stale link from an earlier device id
+        shutil.rmtree(PIN)
+    os.makedirs(PIN)
+    data = bytearray(open(OBJ, "rb").read())
+    patch_hid_id(data, hid_id)
+    with tempfile.NamedTemporaryFile(suffix=".bpf.o", dir="/run") as tmp:
+        tmp.write(data); tmp.flush()
+        subprocess.run(["bpftool", "struct_ops", "register", tmp.name, PIN], check=True)
+    log(f"{os.path.basename(dev)}: report 80 fixup loaded (hid_id {hid_id:#x})")
+    subprocess.run(["systemctl", "try-restart", "yogabook-touchpad.service"], check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

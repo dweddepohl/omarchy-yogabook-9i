@@ -1,0 +1,237 @@
+#!/bin/bash
+# Auto-rotation and keyboard dock handling for the Lenovo Yoga Book 9i (14IAH10).
+#
+# Both screens always rotate together and swap places:
+#   normal     eDP-1 on top, eDP-2 below (laptop / dual screen)
+#   bottom-up  upside down: eDP-2 on top, eDP-1 below
+#   left-up    book mode: eDP-2 left, eDP-1 right
+#   right-up   book mode: eDP-1 left, eDP-2 right
+#
+# Usage:
+#   yogabook-rotate daemon                 background process: follows the sensor
+#   yogabook-rotate set <orientation>      apply one orientation once
+#   yogabook-rotate lock [on|off|toggle]   lock rotation in the current orientation
+#   yogabook-rotate status
+#
+# Keyboard on the bottom screen (keyboard_position from lenovo-yb9-kbdock):
+#   top position    -> the bottom screen becomes the virtual touchpad (yogabook-touchpad)
+#   bottom position -> bottom screen on, windows only in the strip above the keyboard
+# Either way everything stays upright.
+#
+# Book mode rotates the wrong way (screen 90 degrees off)? Set SWAP_SIDES=1 below.
+
+set -uo pipefail
+
+SWAP_SIDES=0
+MODE="2880x1800@120"
+SCALE=2
+W=$((2880 / SCALE)) H=$((1800 / SCALE))   # logical size of one screen: 1440x900
+SETTLE=1                                  # seconds to hold still before rotating
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/yogabook"
+LOCK_FILE="$STATE_DIR/rotation-locked"
+CURRENT_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-orientation"
+mkdir -p "$STATE_DIR"
+
+layout() {
+  local o=$1
+  if (( SWAP_SIDES )); then
+    case $o in left-up) o=right-up ;; right-up) o=left-up ;; esac
+  fi
+  # Per orientation: transform eDP-1, position eDP-1, transform eDP-2, position
+  # eDP-2, transform for pen and touch. The Yoga Book controller reports pen and
+  # touch upright for laptop mode and Hyprland does not rotate them with the
+  # screen, so they get the rotation of the device itself.
+  case $o in
+    normal)    echo "2 0x0 0 0x$H 0" ;;
+    bottom-up) echo "0 0x$H 2 0x0 2" ;;
+    left-up)   echo "3 ${H}x0 1 0x0 1" ;;
+    right-up)  echo "1 0x0 3 ${H}x0 3" ;;
+    *) return 1 ;;
+  esac
+}
+
+DEV=ingenic-gadget-serial-and-keyboard
+# Keyboard position on the bottom screen, from the lenovo-yb9-kbdock driver:
+#   0 = off, 1 = top position (free area below), 2 = bottom position (free strip above)
+KBPOS_FILE=$(ls /sys/bus/wmi/drivers/lenovo-yb9-kbdock/*/keyboard_position 2>/dev/null | head -1)
+DOCK_APPLIED_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-kbpos"
+BLACKOUT_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-blackout"
+# Bottom position: this many logical pixels at the bottom of eDP-2 are covered by
+# the keyboard; windows stay out of them. (The screen is 900 high.)
+STRIP_COVERED=518
+
+TOUCHPAD_CONF=/etc/yogabook-touchpad.conf
+TOUCHPAD_PARK="3000x0"   # away from eDP-1 (1440 wide): the pointer cannot get there
+
+# Touchpad area in logical pixels "x y w h k" (from the service's config);
+# k = height of the haptic click button strip at its foot, 0 with haptics off.
+touchpad_rect() {
+  awk -F= -v W="$W" -v H="$H" '
+    BEGIN { l=0.3101; r=0.6899; t=0.6111; b=1.0; hp=0; bh=0.07 }
+    /^[[:space:]]*TOUCHPAD_LEFT/   { l=$2+0 } /^[[:space:]]*TOUCHPAD_RIGHT/  { r=$2+0 }
+    /^[[:space:]]*TOUCHPAD_TOP/    { t=$2+0 } /^[[:space:]]*TOUCHPAD_BOTTOM/ { b=$2+0 }
+    /^[[:space:]]*TOUCHPAD_HAPTICS/ { hp=$2+0 } /^[[:space:]]*TOUCHPAD_BUTTON_HEIGHT/ { bh=$2+0 }
+    END { printf "%d %d %d %d %d", l*W, t*H, (r-l)*W, (b-t)*H, (hp > 0 ? bh*H : 0) }' "$TOUCHPAD_CONF" 2>/dev/null || echo "360 576 720 288 0"
+}
+
+# Move windows on the bottom screen to the top screen's active workspace.
+move_windows_off_bottom() {
+  local mon ws cmds=""
+  mon=$(hyprctl monitors -j | jq -r '.[] | select(.name=="eDP-2") | .id')
+  ws=$(hyprctl monitors -j | jq -r '.[] | select(.name=="eDP-1") | .activeWorkspace.id')
+  [[ $mon =~ ^[0-9]+$ && $ws =~ ^-?[0-9]+$ ]] || return 0
+  while read -r addr; do
+    [[ $addr =~ ^0x[0-9a-f]+$ ]] || continue
+    cmds+="hl.dispatch(hl.dsp.window.move({ workspace = \"$ws\", follow = false, window = \"address:$addr\" }))
+"
+  done < <(hyprctl clients -j | jq -r --argjson m "$mon" '.[] | select(.monitor == $m) | .address')
+  [[ -n $cmds ]] && hyprctl eval "$cmds" >/dev/null
+}
+
+kb_position() {
+  local v; v=$(cat "$KBPOS_FILE" 2>/dev/null)
+  [[ $v =~ ^[012]$ ]] && echo "$v" || echo 0   # when unsure: off, the screen stays on
+}
+
+apply() {
+  local o=$1 t1 p1 t2 p2 ti kb
+  kb=$(kb_position)
+  # With the keyboard on, it is an ordinary laptop: always upright.
+  if (( kb )); then
+    read -r t1 p1 t2 p2 ti < <(layout normal)
+  else
+    read -r t1 p1 t2 p2 ti < <(layout "$o") || return 1
+  fi
+
+  local bottom_monitor bottom_on=true reserved=0 blackout="off"
+  (( kb == 2 )) && reserved=$STRIP_COVERED && blackout="strip $STRIP_COVERED"
+  if (( kb == 1 )); then
+    # Virtual touchpad (yogabook-touchpad service): the screen stays on for the
+    # outline, but away from eDP-1 so the pointer cannot go there.
+    move_windows_off_bottom
+    bottom_monitor="hl.monitor({ output = \"eDP-2\", disabled = false, mode = \"$MODE\", position = \"$TOUCHPAD_PARK\", scale = $SCALE, transform = 0, reserved_area = { bottom = 0 } })"
+    bottom_on=false   # pen and touch: the touchpad service takes over the touchscreen
+    blackout="touchpad $(touchpad_rect)"
+  else
+    bottom_monitor="hl.monitor({ output = \"eDP-2\", disabled = false, mode = \"$MODE\", position = \"$p2\", scale = $SCALE, transform = $t2, reserved_area = { bottom = $reserved } })"
+  fi
+
+  # One eval: both screens, pens and touchscreens at once.
+  hyprctl eval "
+    hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $t1 })
+    $bottom_monitor
+    hl.device({ name = \"$DEV-stylus-top\", output = \"eDP-1\", transform = $ti })
+    hl.device({ name = \"$DEV-touchscreen-top\", output = \"eDP-1\", transform = $ti })
+    hl.device({ name = \"$DEV-stylus-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
+    hl.device({ name = \"$DEV-touchscreen-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
+  " >/dev/null
+  echo "$o" >"$CURRENT_FILE"   # the sensor orientation, to return to when the keyboard comes off
+  echo "$kb" >"$DOCK_APPLIED_FILE"
+  # Black area / touchpad outline (plugin daan.yogabook-blackout).
+  echo "$blackout" >"$BLACKOUT_FILE"
+}
+
+kb_message() {
+  case $1 in
+    0) omarchy-osd -i keyboard -m "Keyboard detached" ;;
+    1) omarchy-osd -i keyboard -m "Keyboard docked on top: virtual touchpad" ;;
+    2) omarchy-osd -i keyboard -m "Keyboard docked at bottom: screen strip above" ;;
+  esac >/dev/null 2>&1 || true
+}
+
+sensor_orientation() {
+  gdbus call --system --dest net.hadess.SensorProxy --object-path /net/hadess/SensorProxy \
+    --method org.freedesktop.DBus.Properties.Get net.hadess.SensorProxy AccelerometerOrientation 2>/dev/null |
+    grep -oE "normal|bottom-up|left-up|right-up"
+}
+
+# A Hyprland config reload restores the configured monitor settings; then apply
+# the current orientation again.
+watch_reloads() {
+  local sock="$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
+  exec {lock}>&-   # do not inherit the lock, or it outlives the daemon
+  socat -U - "UNIX-CONNECT:$sock" 2>/dev/null | while IFS= read -r ev; do
+    if [[ $ev == configreloaded* ]]; then
+      sleep 0.5
+      [[ -f $CURRENT_FILE ]] && apply "$(cat "$CURRENT_FILE")"
+    fi
+  done
+}
+
+daemon() {
+  exec {lock}>"${XDG_RUNTIME_DIR:-/tmp}/yogabook-rotate.lock"
+  flock -n "$lock" || { echo "already running" >&2; exit 0; }
+
+  local pending="" line o rc sensor sensor_pid watcher_pid kb kb_seen=""
+  watch_reloads &
+  watcher_pid=$!
+  # On exit, stop everything this script started (socat in the watcher too).
+  trap 'kill $sensor_pid 2>/dev/null; pkill -P $watcher_pid 2>/dev/null; kill $watcher_pid 2>/dev/null' EXIT
+  trap 'exit 0' TERM INT
+
+  while true; do
+    exec {sensor}< <(exec stdbuf -oL monitor-sensor --accel 2>/dev/null)
+    sensor_pid=$!
+    sleep 1   # monitor-sensor has to claim the sensor first
+    o=$(sensor_orientation)
+    if [[ -n $o && ! -f $LOCK_FILE ]]; then apply "$o"; else apply "$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)"; fi
+
+    while true; do
+      if IFS= read -r -t "$SETTLE" -u "$sensor" line; then
+        [[ $line =~ (normal|bottom-up|left-up|right-up) ]] && pending=${BASH_REMATCH[1]}
+      else
+        rc=$?
+        (( rc > 128 )) || break          # monitor-sensor stopped: start it again
+        # Keyboard moved? Apply once the position is stable for a tick (sliding it
+        # gives short intermediate positions).
+        kb=$(kb_position)
+        if [[ $kb != "$(cat "$DOCK_APPLIED_FILE" 2>/dev/null)" ]]; then
+          if [[ $kb == "$kb_seen" ]]; then
+            o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
+            if (( kb == 0 )) && [[ ! -f $LOCK_FILE ]]; then o=$(sensor_orientation || echo "$o"); fi
+            apply "$o"; kb_message "$kb"
+          fi
+          kb_seen=$kb
+        else
+          kb_seen=""
+        fi
+        # No new change for SETTLE seconds: rotate now.
+        if [[ -n $pending ]]; then
+          if [[ ! -f $LOCK_FILE && $pending != "$(cat "$CURRENT_FILE" 2>/dev/null)" ]]; then
+            apply "$pending"
+          fi
+          pending=""
+        fi
+      fi
+    done
+    kill "$sensor_pid" 2>/dev/null
+    exec {sensor}<&-
+    sleep 2
+  done
+}
+
+case "${1:-status}" in
+  daemon) daemon ;;
+  set) apply "${2:?orientation: normal|bottom-up|left-up|right-up}" ;;
+  lock)
+    case "${2:-toggle}" in
+      on) touch "$LOCK_FILE" ;;
+      off) rm -f "$LOCK_FILE" ;;
+      toggle) [[ -f $LOCK_FILE ]] && rm -f "$LOCK_FILE" || touch "$LOCK_FILE" ;;
+    esac
+    if [[ -f $LOCK_FILE ]]; then
+      omarchy-osd -i display -m "Rotation locked" >/dev/null 2>&1 || true
+    else
+      omarchy-osd -i display -m "Auto-rotate on" >/dev/null 2>&1 || true
+      o=$(sensor_orientation) && apply "$o"
+    fi
+    ;;
+  status)
+    echo "orientation: $(cat "$CURRENT_FILE" 2>/dev/null || echo unknown)"
+    echo "sensor: $(sensor_orientation || echo unknown)"
+    echo "locked: $([[ -f $LOCK_FILE ]] && echo yes || echo no)"
+    echo "keyboard: $(kb_position) (applied: $(cat "$DOCK_APPLIED_FILE" 2>/dev/null || echo ?)) [0=off 1=top 2=bottom]"
+    ;;
+  *) sed -n '2,21p' "$0"; exit 1 ;;
+esac

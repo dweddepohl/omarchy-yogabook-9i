@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "daan.yogabook",
+  "name": "Yoga Book 9i",
+  "version": "1.1.0",
+  "author": "daan",
+  "description": "Lenovo Yoga Book 9i: touchpad haptics and the haptic on-screen keyboard",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": { "displayName": "Yoga Book 9i", "description": "Touchpad haptics and the on-screen keyboard", "category": "System", "allowMultiple": false, "defaultSection": "right" }
+}

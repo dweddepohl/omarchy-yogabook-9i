@@ -1,0 +1,28 @@
+# Lenovo Yoga Book 9: the touch controller (17ef:6161) types the on-screen keyboard
+# through its own HID keyboard. udev tags it ID_INTEGRATION=internal, so libinput
+# suspends it in tablet mode (physical keyboard off the screen) - exactly when it
+# is needed. Mark it external. Install to /etc/libinput/local-overrides.quirks.
+[Yoga Book 9 on-screen keyboard]
+MatchUdevType=keyboard
+MatchBus=usb
+MatchVendor=0x17EF
+MatchProduct=0x6161
+AttrKeyboardIntegration=external
+
+# The virtual touchpad (yogabook-touchpad's uinput device) is also wanted in tablet
+# mode: with the on-screen keyboard it sits under the keys.
+[Yoga Book 9 virtual touchpad]
+MatchUdevType=touchpad
+MatchBus=usb
+MatchVendor=0x17EF
+MatchProduct=0x6162
+ModelTabletModeNoSuspend=1
+
+# yogabook-touchpad's pass-through for the on-screen keyboard (sticky modifiers):
+# it must type in tablet mode, like the controller's keyboard above.
+[Yoga Book 9 on-screen keyboard pass-through]
+MatchUdevType=keyboard
+MatchBus=usb
+MatchVendor=0x17EF
+MatchProduct=0x6163
+AttrKeyboardIntegration=external

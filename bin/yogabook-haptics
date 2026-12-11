@@ -1,0 +1,7 @@
+#!/bin/bash
+# Haptic tap intensity of the virtual touchpad's click buttons: 0 (off) to 3.
+# The yogabook-touchpad service picks up a change within a second.
+f=/var/lib/yogabook/haptics-level
+if [[ $# -eq 0 ]]; then cat "$f" 2>/dev/null || echo 3; exit; fi
+[[ $1 =~ ^[0-3]$ ]] || { echo "usage: yogabook-haptics [0-3]" >&2; exit 2; }
+echo "$1" > "$f"

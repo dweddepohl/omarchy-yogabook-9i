@@ -1,0 +1,10 @@
+[Unit]
+Description=Lenovo Yoga Book 9: HID-BPF fixup for the touch controller's touchpad report
+After=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/bin/yogabook-hid-bpf
+
+[Install]
+WantedBy=multi-user.target

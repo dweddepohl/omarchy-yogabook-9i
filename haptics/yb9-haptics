@@ -1,0 +1,163 @@
+#!/usr/bin/python3 -I
+"""Send OSKP commands to the Yoga Book 9 (17ef:6161) controller over its CDC-ACM port.
+
+  yb9-haptics 0|1|2|3            haptic intensity (0 = off, 3 = high)  [cmd 0x28]
+  yb9-haptics raw <hex bytes>    send a raw frame, e.g. raw 4f534b50 0300 2001 00
+  yb9-haptics keepalive [secs]   send the 0x20 frame once per second
+  yb9-haptics blob <file> [type]  upload an OSK layout blob (type 0x10, default) in
+                                 498-byte chunks: cmd 0x10 + [type][u16 idx][u32 size][data]
+  yb9-haptics demo <0-3> [secs] haptic taps on the virtual touchpad area at intensity 0-3
+                                 (touch input on the bottom screen is paused meanwhile)
+  yb9-haptics init [secs]        replay the Windows YB9 service start-up sequence,
+                                 then keepalive for [secs] (default 30)
+
+Frame: b"OSKP" + u16le payload length + payload (payload[0] = command id).
+Prints whatever the controller sends back on the bulk IN endpoint.
+"""
+import os, select, sys, termios, time
+
+PORT = os.environ.get("YB9_PORT", "/dev/ttyACM0")
+
+def frame(payload: bytes) -> bytes:
+    return b"OSKP" + len(payload).to_bytes(2, "little") + payload
+
+def open_port():
+    fd = os.open(PORT, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    a = termios.tcgetattr(fd)
+    a[0] = 0; a[1] = 0                                   # iflag, oflag: raw
+    a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # cflag
+    a[3] = 0                                             # lflag: no echo/canonical
+    a[4] = a[5] = termios.B115200
+    termios.tcsetattr(fd, termios.TCSANOW, a)
+    return fd
+
+def send(fd, data: bytes, wait=0.4):
+    print("->", data.hex(" "))
+    os.write(fd, data)
+    termios.tcdrain(fd)
+    end = time.time() + wait
+    while (left := end - time.time()) > 0:
+        r, _, _ = select.select([fd], [], [], left)
+        if not r:
+            break
+        try:
+            got = os.read(fd, 4096)
+        except BlockingIOError:
+            continue
+        if got:
+            print("<-", got.hex(" "))
+
+def datetime_frame():
+    t = time.localtime()
+    return frame(bytes([0x26]) + t.tm_year.to_bytes(2, "little") +
+                 bytes([t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec]))
+
+# Order as captured after restarting the YB9 service on Windows
+# ("Capture service stop start.pcapng", packets 2817-3335). Meanings unknown
+# except: 0x26 date/time, 0x28 haptic level, 0x21 40/41 = panel B/C 2880x1800.
+INIT = [
+    "02002900",
+    "09004b0008b80b10271027",
+    "0600218001010000",
+    "0300280103",
+    "06002140400b0807",
+    "06002141400b0807",
+    "0600213100000000",
+    "0200a300",
+    "03005b0000",
+    "0300217d01",
+    "2a00310000000000000000000000000000000000000000000000000000000000000000040000000000000000",
+    "0600217e01000000",
+    "02002199",
+    "0300219c00",
+    "0400219b0001",
+    "030021a100",
+    "0400219b0101",
+    "030021a101",
+    "0600213100000000",
+    "0200a300",
+    "06002140400b0807",
+    "06002141400b0807",
+    "09004b0008b80b10271027",
+]
+
+def init(fd):
+    send(fd, datetime_frame(), 0.05)
+    send(fd, datetime_frame(), 0.05)
+    for hx in INIT:
+        send(fd, b"OSKP" + bytes.fromhex(hx), 0.05)
+
+def upload_blob(fd, data: bytes, kind=0x10):
+    # As YB9.PhantomKB.exe SendBinaryDataToMCU (fcn 0x14003dc10): fixed 505-byte
+    # packets, last one zero padded, queued as command 0x10.
+    total = len(data)
+    for idx, off in enumerate(range(0, total, 498)):
+        chunk = data[off:off + 498].ljust(498, b"\0")
+        pkt = bytes([kind]) + idx.to_bytes(2, "little") + total.to_bytes(4, "little") + chunk
+        f = frame(bytes([0x10]) + pkt)
+        os.write(fd, f)
+        termios.tcdrain(fd)
+        time.sleep(0.01)
+    print(f"-> blob type 0x{kind:02x}: {total} bytes in {idx + 1} chunks")
+    send(fd, frame(bytes([0x20, 1, 0])), 0.5)
+
+def rect(x0, y0, x1, y1):
+    return b"".join(v.to_bytes(2, "little") for v in (x0, y0, x1, y1))
+
+RESET = [bytes.fromhex("4f534b5002002500"),
+         frame(bytes([0x31]) + rect(0, 0, 0, 0) * 4 + b"\x04" + rect(0, 0, 0, 0))]
+
+def demo(fd, level, secs):
+    # Rect 0 = touchpad frame, 1/2 = left/right "buttons": the MCU taps when a
+    # finger lands inside a button rect that lies inside the frame. Bottom-screen pixels.
+    x0, y0, x1, y1, xm = 720, 1152, 2160, 1799, 1440
+    rects = frame(bytes([0x31]) + rect(x0, y0, x1, y1) + rect(x0, y0, xm - 1, y1)
+                  + rect(xm, y0, x1, y1) + rect(0, 0, 0, 0) + b"\x04" + rect(0, 0, 0, 0))
+    ka = frame(bytes([0x20, 1, 0]))
+    init(fd)
+    try:
+        send(fd, ka, 0.1); send(fd, rects, 0.05); send(fd, rects, 0.05)
+        for _ in range(9):
+            send(fd, frame(bytes([0x25, 1])), 0.02)
+        send(fd, frame(bytes([0x28, 1 if level else 0, level])), 0.1)
+        end = time.time() + secs
+        while time.time() < end:
+            os.write(fd, ka); termios.tcdrain(fd); time.sleep(1)
+    finally:
+        for f in RESET:
+            send(fd, f, 0.05)
+        print("touch restored")
+
+def main(argv):
+    if not argv:
+        print(__doc__); return 2
+    fd = open_port()
+    cmd = argv[0]
+    if cmd in ("0", "1", "2", "3"):
+        lvl = int(cmd)
+        send(fd, frame(bytes([0x28, 1 if lvl else 0, lvl])))
+    elif cmd == "raw":
+        send(fd, bytes.fromhex("".join(argv[1:])))
+    elif cmd == "demo":
+        demo(fd, int(argv[1]), float(argv[2]) if len(argv) > 2 else 20)
+    elif cmd == "blob":
+        kind = int(argv[2], 0) if len(argv) > 2 else 0x10
+        upload_blob(fd, open(argv[1], "rb").read(), kind)
+    elif cmd == "init":
+        init(fd)
+        secs = float(argv[1]) if len(argv) > 1 else 30
+        end = time.time() + secs
+        while time.time() < end:
+            send(fd, frame(bytes([0x20, 1, 0])), wait=1.0)
+    elif cmd == "keepalive":
+        secs = float(argv[1]) if len(argv) > 1 else 10
+        end = time.time() + secs
+        while time.time() < end:
+            send(fd, frame(bytes([0x20, 1, 0])), wait=1.0)
+    else:
+        print(__doc__); return 2
+    os.close(fd)
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,6 @@
+# Lenovo files: not redistributable (see onscreen-kbd/fetch-layout)
+onscreen-kbd/US.bin
+*.bin
+*.pcapng
+__pycache__/
+*.log

@@ -1,0 +1,3 @@
+# Lenovo Yoga Book 9 touch controller (Ingenic 17ef:6161), touch interface: (re)load the
+# report 80 HID-BPF fixup whenever it appears (boot, resume, re-enumeration).
+ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0003:000017EF:00006161", ENV{HID_PHYS}=="*/input3", TAG+="systemd", ENV{SYSTEMD_WANTS}+="yogabook-hid-bpf.service"

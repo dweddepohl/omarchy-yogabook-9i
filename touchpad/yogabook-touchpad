@@ -1,0 +1,1212 @@
+#!/usr/bin/env python3
+"""Virtual touchpad for the Lenovo Yoga Book 9 (14IAH10).
+
+When the keyboard sits in the top position on the bottom screen
+(keyboard_position == 1), this grabs the bottom touchscreen and forwards the
+touches inside the touchpad area to a virtual *touchpad* (uinput, multitouch
+protocol B). libinput then handles tap-to-click, two-finger scrolling and the
+compositor's gestures like on any real touchpad.
+
+Touches that start outside the area are ignored for their whole lifetime; a
+touch that starts inside and wanders out is clamped to the edge.
+
+Config: /etc/yogabook-touchpad.conf (fractions of the bottom screen, origin
+top-left). Re-read every time the touchpad activates.
+
+Haptics (TOUCHPAD_HAPTICS=1..3): instead of reading the touchscreen, the
+touch controller (an Ingenic MCU) is put in its own touchpad mode over its
+serial port (OSKP protocol, see ~/Work/yogabook/haptics/NOTES.md). It then
+taps physically when one of the two click buttons along the bottom edge of the
+area is pressed, and reports fingers and buttons as HID report 80. That report
+is missing from the controller's report descriptor; the yb9-report80 HID-BPF
+fixup declares it so hidraw passes it on. Without the fixup, or when the MCU
+does not answer, the plain touchscreen path is used.
+"""
+
+import glob
+import json
+import os
+import select
+import signal
+import sys
+import termios
+import time
+
+import evdev
+from evdev import AbsInfo, InputDevice, UInput, ecodes as e
+
+SRC_NAME = "INGENIC Gadget Serial and keyboard Touchscreen Bottom"
+CONF = "/etc/yogabook-touchpad.conf"
+OUT_NAME = "Yoga Book Virtual Touchpad"
+MAX_SLOTS = 5
+DEFAULTS = {"LEFT": 0.25, "RIGHT": 0.75, "TOP": 0.64, "BOTTOM": 0.96,
+            "HAPTICS": 0.0, "BUTTON_HEIGHT": 0.07}
+# Physical size of the bottom panel, for a fallback resolution (mm).
+PANEL_MM = (301.82, 188.64)
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def kb_position():
+    for path in glob.glob("/sys/bus/wmi/drivers/lenovo-yb9-kbdock/*/keyboard_position"):
+        try:
+            with open(path) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            pass
+    return 0
+
+
+def load_conf():
+    conf = dict(DEFAULTS)
+    try:
+        with open(CONF) as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if "=" not in line:
+                    continue
+                key, value = (s.strip() for s in line.split("=", 1))
+                key = key.removeprefix("TOUCHPAD_")
+                if key == "HAPTICS":
+                    conf[key] = min(3, max(0, int(value)))
+                elif key in conf:
+                    conf[key] = min(1.0, max(0.0, float(value)))
+    except (OSError, ValueError) as err:
+        log(f"config: {err}; using defaults")
+    if conf["RIGHT"] - conf["LEFT"] < 0.05 or conf["BOTTOM"] - conf["TOP"] < 0.05:
+        log("config: area too small; using defaults")
+        conf = dict(DEFAULTS, HAPTICS=conf["HAPTICS"])
+    return conf
+
+
+def find_source():
+    for path in evdev.list_devices():
+        try:
+            dev = evdev.InputDevice(path)
+        except OSError:
+            continue
+        if dev.name == SRC_NAME:
+            return dev
+        dev.close()
+    return None
+
+
+class Bridge:
+    """Forwards touches in the area from the grabbed touchscreen to uinput."""
+
+    def __init__(self, src, conf):
+        self.src = src
+        ax = src.absinfo(e.ABS_MT_POSITION_X)
+        ay = src.absinfo(e.ABS_MT_POSITION_Y)
+        span_x, span_y = ax.max - ax.min, ay.max - ay.min
+        self.x0 = ax.min + round(conf["LEFT"] * span_x)
+        self.x1 = ax.min + round(conf["RIGHT"] * span_x)
+        self.y0 = ay.min + round(conf["TOP"] * span_y)
+        self.y1 = ay.min + round(conf["BOTTOM"] * span_y)
+        res_x = ax.resolution or max(1, round(span_x / PANEL_MM[0]))
+        res_y = ay.resolution or max(1, round(span_y / PANEL_MM[1]))
+        w, h = self.x1 - self.x0, self.y1 - self.y0
+        log(f"source x {ax.min}..{ax.max} res {res_x}, y {ay.min}..{ay.max} res {res_y}; "
+            f"area {w}x{h} units = {w / res_x:.0f}x{h / res_y:.0f} mm")
+
+        caps = {
+            e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_TOUCH, e.BTN_TOOL_FINGER, e.BTN_TOOL_DOUBLETAP,
+                       e.BTN_TOOL_TRIPLETAP, e.BTN_TOOL_QUADTAP, e.BTN_TOOL_QUINTTAP],
+            e.EV_ABS: [
+                (e.ABS_X, AbsInfo(0, 0, w, 0, 0, res_x)),
+                (e.ABS_Y, AbsInfo(0, 0, h, 0, 0, res_y)),
+                (e.ABS_MT_SLOT, AbsInfo(0, 0, MAX_SLOTS - 1, 0, 0, 0)),
+                (e.ABS_MT_TRACKING_ID, AbsInfo(0, 0, 65535, 0, 0, 0)),
+                (e.ABS_MT_POSITION_X, AbsInfo(0, 0, w, 0, 0, res_x)),
+                (e.ABS_MT_POSITION_Y, AbsInfo(0, 0, h, 0, 0, res_y)),
+            ],
+        }
+        self.ui = UInput(caps, name=OUT_NAME, vendor=0x17EF, product=0x6162, version=1,
+                         bustype=e.BUS_USB, input_props=[e.INPUT_PROP_POINTER])
+        self.w, self.h = w, h
+        # Source slot state: slot -> {"tid", "x", "y", "out"}; out = output slot or
+        # None (not forwarded) or -1 (ignored: started outside the area).
+        self.slots = {}
+        self.cur = src.absinfo(e.ABS_MT_SLOT).value
+        self.dirty = set()
+        self.next_tid = 1
+        self.out_used = {}
+        src.grab()
+
+    def fds(self):
+        return [self.src.fd]
+
+    def ready(self, fd):
+        for ev in self.src.read():
+            self.handle(ev)
+
+    def tick(self):
+        pass
+
+    def inside(self, x, y):
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+    def handle(self, ev):
+        if ev.type == e.EV_ABS:
+            if ev.code == e.ABS_MT_SLOT:
+                self.cur = ev.value
+                return
+            s = self.slots.setdefault(self.cur, {"tid": -1, "x": None, "y": None, "out": None})
+            if ev.code == e.ABS_MT_TRACKING_ID:
+                if ev.value >= 0 and s["tid"] < 0:
+                    s.update(tid=ev.value, out=None)   # new contact; decide at frame end
+                elif ev.value < 0:
+                    s["tid"] = -1
+                self.dirty.add(self.cur)
+            elif ev.code == e.ABS_MT_POSITION_X:
+                s["x"] = ev.value
+                self.dirty.add(self.cur)
+            elif ev.code == e.ABS_MT_POSITION_Y:
+                s["y"] = ev.value
+                self.dirty.add(self.cur)
+        elif ev.type == e.EV_SYN and ev.code == e.SYN_REPORT:
+            self.flush()
+
+    def free_out_slot(self):
+        for i in range(MAX_SLOTS):
+            if i not in self.out_used:
+                return i
+        return None
+
+    def flush(self):
+        wrote = False
+        for slot in sorted(self.dirty):
+            s = self.slots[slot]
+            out = s["out"]
+            if s["tid"] < 0:
+                if out is not None and out >= 0:
+                    self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+                    self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+                    del self.out_used[out]
+                    wrote = True
+                s["out"] = None
+                continue
+            if s["x"] is None or s["y"] is None:
+                continue
+            if out is None:                       # contact just started
+                free = self.free_out_slot()
+                if not self.inside(s["x"], s["y"]) or free is None:
+                    s["out"] = -1
+                    continue
+                out = s["out"] = free
+                self.out_used[out] = slot
+                self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+                self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, self.next_tid)
+                self.next_tid = self.next_tid % 65535 + 1
+            elif out < 0:
+                continue
+            else:
+                self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+            x = min(max(s["x"], self.x0), self.x1) - self.x0
+            y = min(max(s["y"], self.y0), self.y1) - self.y0
+            self.ui.write(e.EV_ABS, e.ABS_MT_POSITION_X, x)
+            self.ui.write(e.EV_ABS, e.ABS_MT_POSITION_Y, y)
+            wrote = True
+        self.dirty.clear()
+        if wrote:
+            self.sync()
+
+    def sync(self):
+        active = [self.slots[src] for src in self.out_used.values()]
+        n = len(active)
+        self.ui.write(e.EV_KEY, e.BTN_TOUCH, 1 if n else 0)
+        tools = [e.BTN_TOOL_FINGER, e.BTN_TOOL_DOUBLETAP, e.BTN_TOOL_TRIPLETAP,
+                 e.BTN_TOOL_QUADTAP, e.BTN_TOOL_QUINTTAP]
+        for i, tool in enumerate(tools):
+            self.ui.write(e.EV_KEY, tool, 1 if n == i + 1 else 0)
+        if active:
+            first = self.slots[self.out_used[min(self.out_used)]]
+            self.ui.write(e.EV_ABS, e.ABS_X, min(max(first["x"], self.x0), self.x1) - self.x0)
+            self.ui.write(e.EV_ABS, e.ABS_Y, min(max(first["y"], self.y0), self.y1) - self.y0)
+        self.ui.syn()
+
+    def close(self):
+        try:
+            for out in list(self.out_used):
+                self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+                self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+            self.out_used.clear()
+            self.sync()
+        except OSError:
+            pass
+        self.ui.close()
+        try:
+            self.src.ungrab()
+        except OSError:
+            pass
+        self.src.close()
+
+
+# ---------------------------------------------------------------------------
+# Haptic touchpad through the touch controller's own touchpad mode.
+
+LEVEL_FILE = "/var/lib/yogabook/haptics-level"   # 0-3, user-writable; overrides HAPTICS
+OSK_FILE = "/var/lib/yogabook/osk-enabled"        # 1 = on-screen keyboard wanted (user-writable)
+OSK_MODE_FILE = "/var/lib/yogabook/osk-mode"      # touchpad | top | bottom (user-writable)
+OSK_STATE = "/run/yogabook/osk"                   # what is up, for the overlay (see set_osk_state)
+OSK_KEYS = "/run/yogabook/osk-keys"               # touched / held keys and Caps Lock, for the overlay
+MCU_KEYBOARD_NAME = "INGENIC Gadget Serial and keyboard Keyboard"
+OSK_KEYBOARD_NAME = "Yoga Book On-screen Keyboard"      # our uinput pass-through
+OSK_IDLE_SECS = 30      # then the overlay dims (OLED burn-in); the waking touch types nothing
+OSK_WAKE_SWALLOW = 0.4  # seconds after waking in which key presses are dropped
+APP_KEYS = {0x3c: "settings", 0x3d: "close"}   # 0x77 ids: keys Lenovo's app handles itself
+OSK_BLOB = "/usr/local/lib/yogabook/osk-US.bin"   # Lenovo GraphicsOsk/BIN/L/US.bin
+PANEL_PX = (2880, 1800)          # bottom panel pixels; the MCU works in these
+REPORT80_SIG = bytes([0x85, 0x50, 0x09, 0x51])   # from the yb9-report80 fixup
+
+
+def oskp(payload):
+    return b"OSKP" + len(payload).to_bytes(2, "little") + payload
+
+
+def px_rect(x0, y0, x1, y1):
+    return b"".join(int(v).to_bytes(2, "little") for v in (x0, y0, x1, y1))
+
+
+def mcu_init_frames():
+    """Start-up sequence of Lenovo's YB9 service (USB capture), minus the keyboard parts."""
+    t = time.localtime()
+    clock = oskp(bytes([0x26]) + t.tm_year.to_bytes(2, "little")
+                 + bytes([t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec]))
+    seq = ["02002900", "09004b0008b80b10271027", "0600218001010000", "0300280103",
+           "06002140400b0807", "06002141400b0807", "0600213100000000", "0200a300", "03005b0000",
+           "0300217d01", "2a0031" + "00" * 32 + "04" + "00" * 8, "0600217e01000000", "02002199",
+           "0300219c00", "0400219b0001", "030021a100", "0400219b0101", "030021a101",
+           "0600213100000000", "0200a300", "06002140400b0807", "06002141400b0807",
+           "09004b0008b80b10271027"]
+    return [clock, clock] + [b"OSKP" + bytes.fromhex(h) for h in seq]
+
+
+KEEPALIVE = oskp(bytes([0x20, 1, 0]))
+
+# What the touch controller already has this boot. Like Windows, send the start-up
+# sequence (and check the keyboard layout) once, not on every mode switch; a suspend
+# or a re-enumeration makes it forget, so those reset this.
+MCU_READY = {"init": False, "kbd": False}
+
+
+def mcu_forget():
+    MCU_READY.update(init=False, kbd=False)
+
+
+def mcu_prepare(bridge, keyboard):
+    if MCU_READY["init"] and (MCU_READY["kbd"] or not keyboard):
+        return
+    bridge.inbuf = b""
+    for f in mcu_init_frames():
+        bridge.write(f, 0.01)
+    MCU_READY["init"] = True
+    if keyboard:
+        if "Standard_KBD" not in bridge.firmware():   # the 0x50 reply to the sequence
+            bridge.upload_layout()
+            for f in mcu_init_frames():
+                bridge.write(f, 0.01)
+        MCU_READY["kbd"] = True
+MODE_OFF = [oskp(bytes([0x25, 0])),
+            oskp(bytes([0x31]) + px_rect(0, 0, 0, 0) * 4 + b"\x04" + px_rect(0, 0, 0, 0))]
+
+
+def read_level(default):
+    try:
+        with open(LEVEL_FILE) as f:
+            return min(3, max(0, int(f.read().strip())))
+    except (OSError, ValueError):
+        return default
+
+
+def level_mtime():
+    try:
+        return os.stat(LEVEL_FILE).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def find_mcu_nodes(src):
+    """hidraw and ttyACM nodes that belong to the same USB device as the touchscreen."""
+    try:
+        hid_dir = os.path.realpath(f"/sys/class/input/{os.path.basename(src.path)}/device/device")
+    except OSError:
+        return None, None
+    usb_dev = os.path.dirname(os.path.dirname(hid_dir))
+    raws = glob.glob(os.path.join(hid_dir, "hidraw", "hidraw*"))
+    ttys = glob.glob(os.path.join(usb_dev, "*", "tty", "ttyACM*"))
+    if not raws or not ttys:
+        return None, None
+    return raws[0], ttys[0]
+
+
+class McuBridge(Bridge):
+    def __init__(self, src, conf, hidraw, tty):
+        super().__init__(src, conf)
+        self.level = read_level(int(conf["HAPTICS"]))
+        self.level_mtime = level_mtime()
+        with open(os.path.join(hidraw, "device", "report_descriptor"), "rb") as f:
+            if REPORT80_SIG not in f.read():
+                self.ui.close(); src.ungrab()
+                raise RuntimeError("report 80 not declared (yb9-report80 HID-BPF fixup not loaded)")
+        self.hid = os.open("/dev/" + os.path.basename(hidraw), os.O_RDONLY | os.O_NONBLOCK)
+        self.tty = os.open("/dev/" + os.path.basename(tty), os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        attrs = termios.tcgetattr(self.tty)
+        attrs[0] = attrs[1] = attrs[3] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attrs[4] = attrs[5] = termios.B115200
+        termios.tcsetattr(self.tty, termios.TCSANOW, attrs)
+        # Geometry in panel pixels for the MCU, and pixel -> touchscreen units for us.
+        ax = src.absinfo(e.ABS_MT_POSITION_X); ay = src.absinfo(e.ABS_MT_POSITION_Y)
+        self.kx = (ax.max - ax.min) / PANEL_PX[0]; self.ky = (ay.max - ay.min) / PANEL_PX[1]
+        self.ax0, self.ay0 = ax.min, ay.min
+        px = lambda f, n: round(f * PANEL_PX[n])
+        fx0, fx1 = px(conf["LEFT"], 0), min(px(conf["RIGHT"], 0), PANEL_PX[0] - 1)
+        fy0, fy1 = px(conf["TOP"], 1), min(px(conf["BOTTOM"], 1), PANEL_PX[1] - 1)
+        by0 = max(fy0, fy1 - px(conf["BUTTON_HEIGHT"], 1))
+        xm = (fx0 + fx1) // 2
+        self.btn_y0 = by0
+        self.rects = oskp(bytes([0x31]) + px_rect(fx0, fy0, fx1, fy1) + px_rect(fx0, by0, xm - 1, fy1)
+                          + px_rect(xm, by0, fx1, fy1) + px_rect(0, 0, 0, 0) + b"\x04" + px_rect(0, 0, 0, 0))
+        self.active = {}          # contact id -> output slot
+        self.ignored = set()      # contact ids that landed on a click button
+        self.pos = {}             # output slot -> (x, y) in area units
+        self.buttons = 0
+        self.last_ka = 0.0
+        self.clock_gap = self.suspend_gap()
+        self.start_mode()
+        log(f"haptic touchpad: intensity {self.level}, frame {fx0},{fy0}-{fx1},{fy1} px, buttons from y {by0}")
+
+    @staticmethod
+    def suspend_gap():
+        return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+
+    def write(self, data, pause=0.03):
+        os.write(self.tty, data)
+        termios.tcdrain(self.tty)
+        time.sleep(pause)
+
+    def start_mode(self):
+        mcu_prepare(self, keyboard=False)
+        self.write(KEEPALIVE, 0.01)
+        self.write(self.rects, 0.01); self.write(self.rects, 0.01)
+        for _ in range(9):
+            self.write(oskp(bytes([0x25, 1])), 0.005)
+        self.write(oskp(bytes([0x28, 1 if self.level else 0, self.level])), 0.01)
+        self.last_ka = time.monotonic()
+
+    def fds(self):
+        return [self.src.fd, self.hid, self.tty]
+
+    def ready(self, fd):
+        if fd == self.src.fd:
+            for _ in self.src.read():       # muted by the MCU anyway; just drain
+                pass
+        elif fd == self.tty:
+            try:
+                os.read(self.tty, 4096)     # status replies; not needed
+            except BlockingIOError:
+                pass
+        else:
+            while True:
+                try:
+                    d = os.read(self.hid, 64)
+                except BlockingIOError:
+                    break
+                if len(d) >= 32 and d[0] == 80:
+                    self.report(d)
+
+    def tick(self):
+        now = time.monotonic()
+        gap = self.suspend_gap()
+        if gap - self.clock_gap > 1:        # we were suspended: the MCU forgot everything
+            self.clock_gap = gap
+            log("resumed from suspend; re-initialising the touch controller")
+            mcu_forget()
+            self.release_all()
+            self.start_mode()
+        elif now - self.last_ka >= 1:
+            self.write(KEEPALIVE, 0)
+            self.last_ka = now
+            mtime = level_mtime()
+            if mtime != self.level_mtime:
+                self.level_mtime = mtime
+                level = read_level(self.level)
+                if level != self.level:
+                    self.level = level
+                    self.write(oskp(bytes([0x28, 1 if level else 0, level])), 0)
+                    log(f"haptic intensity {level}")
+
+    def report(self, d):
+        # 5 contacts x [flags][x u16][y u16]: flags bit0 valid, bit1 tip, bits2+ contact id.
+        # Byte 31: bit1 left button, bit2 right button. Coordinates in panel pixels.
+        # A finger that lands on a click button only clicks: leaving it out of the
+        # contacts keeps "hold the button, move another finger" a one-finger drag
+        # instead of a two-finger scroll.
+        contacts = {}
+        present = set()
+        for i in range(5):
+            s = d[1 + 5 * i: 6 + 5 * i]
+            if s[0] & 0x03 == 0x03:
+                cid = s[0] >> 2
+                present.add(cid)
+                if cid not in self.active and (cid in self.ignored
+                                               or int.from_bytes(s[3:5], "little") >= self.btn_y0):
+                    self.ignored.add(cid)
+                    continue
+                x = self.ax0 + int.from_bytes(s[1:3], "little") * self.kx
+                y = self.ay0 + int.from_bytes(s[3:5], "little") * self.ky
+                contacts[cid] = (min(max(round(x), self.x0), self.x1) - self.x0,
+                                       min(max(round(y), self.y0), self.y1) - self.y0)
+        self.ignored &= present
+        for cid in [c for c in self.active if c not in contacts]:
+            out = self.active.pop(cid)
+            self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+            self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+            self.pos.pop(out, None)
+        for cid, (x, y) in contacts.items():
+            out = self.active.get(cid)
+            if out is None:
+                free = [i for i in range(MAX_SLOTS) if i not in self.pos]
+                if not free:
+                    continue
+                out = self.active[cid] = free[0]
+                self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+                self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, self.next_tid)
+                self.next_tid = self.next_tid % 65535 + 1
+            else:
+                self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+            self.ui.write(e.EV_ABS, e.ABS_MT_POSITION_X, x)
+            self.ui.write(e.EV_ABS, e.ABS_MT_POSITION_Y, y)
+            self.pos[out] = (x, y)
+        buttons = d[31] & 0x06
+        if buttons != self.buttons:
+            self.ui.write(e.EV_KEY, e.BTN_LEFT, 1 if buttons & 0x02 else 0)
+            self.ui.write(e.EV_KEY, e.BTN_RIGHT, 1 if buttons & 0x04 else 0)
+            self.buttons = buttons
+        self.emit_sync()
+
+    def emit_sync(self):
+        n = len(self.pos)
+        self.ui.write(e.EV_KEY, e.BTN_TOUCH, 1 if n else 0)
+        tools = [e.BTN_TOOL_FINGER, e.BTN_TOOL_DOUBLETAP, e.BTN_TOOL_TRIPLETAP,
+                 e.BTN_TOOL_QUADTAP, e.BTN_TOOL_QUINTTAP]
+        for i, tool in enumerate(tools):
+            self.ui.write(e.EV_KEY, tool, 1 if n == i + 1 else 0)
+        if n:
+            x, y = self.pos[min(self.pos)]
+            self.ui.write(e.EV_ABS, e.ABS_X, x)
+            self.ui.write(e.EV_ABS, e.ABS_Y, y)
+        self.ui.syn()
+
+    def release_all(self):
+        for out in list(self.pos):
+            self.ui.write(e.EV_ABS, e.ABS_MT_SLOT, out)
+            self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
+        self.active.clear(); self.pos.clear(); self.ignored.clear()
+        if self.buttons:
+            self.ui.write(e.EV_KEY, e.BTN_LEFT, 0); self.ui.write(e.EV_KEY, e.BTN_RIGHT, 0)
+            self.buttons = 0
+        self.emit_sync()
+
+    def close(self):
+        try:
+            for f in MODE_OFF:
+                self.write(f)
+        except OSError:
+            pass
+        try:
+            self.release_all()
+        except OSError:
+            pass
+        for fd in (self.hid, self.tty):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        super().close()
+
+
+def make_bridge(src, conf):
+    if conf["HAPTICS"]:
+        hidraw, tty = find_mcu_nodes(src)
+        if hidraw and tty:
+            try:
+                return McuBridge(src, conf, hidraw, tty)
+            except (OSError, RuntimeError, termios.error) as err:
+                log(f"haptics unavailable, plain touchpad: {err}")
+        else:
+            log("haptics unavailable, plain touchpad: controller nodes not found")
+    return Bridge(src, conf)
+
+
+# ---------------------------------------------------------------------------
+# On-screen keyboard: with the physical keyboard off the screen, the MCU's own
+# keyboard mode makes the top 1100 px of the bottom panel a haptic keyboard that
+# types through the controller's HID keyboard (see onscreen-kbd/).
+
+def osk_wanted():
+    if not os.path.exists(OSK_BLOB):        # no layout for the controller: nothing to show
+        return False
+    try:
+        with open(OSK_FILE) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def osk_mode():
+    try:
+        with open(OSK_MODE_FILE) as f:
+            mode = f.read().strip()
+    except OSError:
+        mode = ""
+    return mode if mode in ("touchpad", "top", "bottom") else "touchpad"
+
+
+def keyboard_region(y0):
+    """0x4a: the two keyboard halves (panel px) and a trailing pair whose meaning is unknown."""
+    vals = (0, y0, 1440, y0 + 1100, 1441, y0, 2880, y0 + 1100, 1440, 1440)
+    return oskp(bytes([0x4a, 0]) + b"".join(v.to_bytes(2, "little") for v in vals))
+
+
+def set_osk_state(on):
+    """0 = off, 1 = keyboard at the top, 2 = keyboard with the haptic touchpad under it,
+    3 = keyboard at the bottom (the end nearest the user)."""
+    try:
+        os.makedirs(os.path.dirname(OSK_STATE), exist_ok=True)
+        with open(OSK_STATE + ".tmp", "w") as f:
+            f.write(f"{int(on)}\n")
+        os.replace(OSK_STATE + ".tmp", OSK_STATE)
+    except OSError as err:
+        log(f"osk state: {err}")
+
+
+def find_mcu_tty():
+    for tty in glob.glob("/sys/bus/usb/devices/*/*/tty/ttyACM*"):
+        usb = os.path.dirname(os.path.dirname(os.path.dirname(tty)))
+        try:
+            with open(os.path.join(usb, "idVendor")) as v, open(os.path.join(usb, "idProduct")) as pr:
+                if v.read().strip() == "17ef" and pr.read().strip() == "6161":
+                    return "/dev/" + os.path.basename(tty)
+        except OSError:
+            pass
+    return None
+
+
+KEYBOARD_MODE = keyboard_region(0)   # as Windows sends it
+
+
+MODIFIERS = {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT, e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL,
+             e.KEY_LEFTALT, e.KEY_RIGHTALT, e.KEY_LEFTMETA, e.KEY_RIGHTMETA}
+SHIFTS = {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT}
+REMAP = {e.KEY_UNKNOWN: e.KEY_MICMUTE}   # the microphone key sends KEY_UNKNOWN
+
+
+def key_name(code):
+    name = e.KEY.get(code, str(code))
+    name = name if isinstance(name, str) else name[0]
+    return name.removeprefix("KEY_")
+
+
+class KeyFeedback:
+    """The on-screen keyboard's keys, between the MCU and the compositor.
+
+    The MCU types through its own HID keyboard. This grabs that keyboard and passes
+    every key on through a virtual one, adding sticky modifiers as touch keyboards
+    have them: tap a modifier and it stays down until the next key; tap it again and
+    it stays down until tapped once more; tap Shift twice for Caps Lock. Holding a
+    modifier while pressing a key works as on any keyboard.
+
+    It also tells the overlay (OSK_KEYS) which keys a finger is on (0x76 frames:
+    76 [u32 n][state][u32 x][u32 y][u32 w][u32 h] ..., as a finger enters or leaves a
+    key), which keys are down, which modifiers are latched or locked, and Caps Lock."""
+
+    def __init__(self):
+        self.touched = {}
+        self.phys = set()          # keys the MCU holds down
+        self.down = set()          # keys down on the virtual keyboard
+        self.sticky = {}           # modifier -> "latched" | "locked"
+        self.tap = {}              # modifier -> no other key since it went down
+        self.caps = False
+        self.last_touch = time.monotonic()
+        self.active = time.monotonic()   # last touch, key or touchpad use
+        self.idle = False
+        self.swallow_until = 0.0
+        self.swallowed = set()
+        self.settings = 0          # bumped when the settings key is tapped
+        self.dev = self.ui = None
+        self.written = None
+        for d in glob.glob("/sys/class/input/input*"):
+            try:
+                with open(os.path.join(d, "name")) as f:
+                    if f.read().strip() != MCU_KEYBOARD_NAME:
+                        continue
+                ev = glob.glob(os.path.join(d, "event*"))
+                if ev:
+                    self.dev = InputDevice("/dev/input/" + os.path.basename(ev[0]))
+                    break
+            except OSError:
+                self.dev = None
+        if self.dev:
+            self.caps = e.LED_CAPSL in self.dev.leds()
+            try:
+                keys = set(self.dev.capabilities().get(e.EV_KEY, [])) | set(REMAP.values()) | {e.KEY_CAPSLOCK}
+                self.ui = UInput({e.EV_KEY: sorted(keys), e.EV_LED: [e.LED_NUML, e.LED_CAPSL, e.LED_SCROLLL]},
+                                 name=OSK_KEYBOARD_NAME, vendor=0x17EF, product=0x6163, version=1,
+                                 bustype=e.BUS_USB)
+                self.dev.grab()
+            except OSError as err:
+                log(f"on-screen keyboard: no sticky modifiers ({err})")
+                if self.ui:
+                    self.ui.close()
+                self.ui = None
+        self.write()
+
+    def fds(self):
+        return [f.fd for f in (self.dev, self.ui) if f]
+
+    def emit(self, code, value):
+        self.ui.write(e.EV_KEY, code, value)
+        self.ui.syn()
+        (self.down.add if value else self.down.discard)(code)
+
+    def key(self, code, value):
+        code = REMAP.get(code, code)
+        if value == 1 and time.monotonic() < self.swallow_until:
+            self.swallowed.add(code)                    # the touch that woke the keyboard
+            return
+        if code in self.swallowed:
+            if value == 0:
+                self.swallowed.discard(code)
+            return
+        if value == 2:                                  # autorepeat
+            if code not in MODIFIERS:
+                self.emit(code, 2)
+            return
+        (self.phys.add if value else self.phys.discard)(code)
+        if code in MODIFIERS:
+            if value:
+                self.tap[code] = True
+                if code not in self.down:
+                    self.emit(code, 1)
+                return
+            if not self.tap.pop(code, False):           # held while typing: a plain modifier
+                self.sticky.pop(code, None)
+                self.emit(code, 0)
+                return
+            state = self.sticky.get(code)
+            if state is None:
+                self.sticky[code] = "latched"           # stays down for the next key
+            elif state == "latched" and code in SHIFTS:
+                del self.sticky[code]                   # Shift twice: Caps Lock
+                self.emit(code, 0)
+                self.emit(e.KEY_CAPSLOCK, 1)
+                self.emit(e.KEY_CAPSLOCK, 0)
+            elif state == "latched":
+                self.sticky[code] = "locked"
+            else:
+                del self.sticky[code]
+                self.emit(code, 0)
+            return
+        for m in self.tap:
+            self.tap[m] = False
+        self.emit(code, value)
+        if not value:                                   # after a key: drop latched modifiers
+            for m, state in list(self.sticky.items()):
+                if state == "latched" and m not in self.phys:
+                    del self.sticky[m]
+                    self.emit(m, 0)
+
+    def read_keys(self, fd):
+        src = self.ui if self.ui and fd == self.ui.fd else self.dev
+        try:
+            for ev in src.read():
+                if ev.type == e.EV_LED and ev.code == e.LED_CAPSL:
+                    self.caps = bool(ev.value)
+                elif ev.type == e.EV_KEY and src is self.dev:
+                    if ev.value == 1:
+                        self.wake()
+                    if self.ui:
+                        self.key(ev.code, ev.value)
+                    elif ev.value in (0, 1):            # not grabbed: just follow it
+                        (self.down.add if ev.value else self.down.discard)(REMAP.get(ev.code, ev.code))
+        except (BlockingIOError, OSError):
+            pass
+        self.write()
+
+    def wake(self):
+        self.active = time.monotonic()
+        if self.idle:
+            self.idle = False
+            self.swallow_until = self.active + OSK_WAKE_SWALLOW
+            self.write()
+
+    def frame(self, fr):
+        # 0x76: a key of the MCU layout. 0x77: a key the app handles (77 [u32 n][id]
+        # [state][u32 x][u32 y][u32 w][u32 h]): settings and close, top right.
+        if fr[0] == 0x76 and len(fr) >= 22:
+            off, state = 6, fr[5]
+        elif fr[0] == 0x77 and len(fr) >= 23:
+            off, state = 7, fr[6]
+            if not state and not self.idle and time.monotonic() >= self.swallow_until:
+                self.app_key(APP_KEYS.get(fr[5]))
+        else:
+            return
+        if state:
+            self.wake()
+        x, y, w, h = (int.from_bytes(fr[i:i + 4], "little") for i in (off, off + 4, off + 8, off + 12))
+        if state:
+            self.touched[(x, y)] = (x, y, w, h)
+        else:
+            self.touched.pop((x, y), None)
+        self.last_touch = time.monotonic()
+        self.write()
+
+    def app_key(self, name):
+        if name == "close":
+            try:
+                with open(OSK_FILE, "w") as f:          # in place: the file stays the user's
+                    f.write("0\n")
+            except OSError as err:
+                log(f"osk close: {err}")
+        elif name == "settings":
+            self.settings += 1
+            self.write()
+
+    def activity(self):
+        """The touchpad is in use: keeps the keyboard awake, or wakes it."""
+        self.wake()
+
+    def tick(self):
+        if not self.idle and not self.touched and time.monotonic() - self.active > OSK_IDLE_SECS:
+            self.idle = True
+            self.write()
+        # A lost "left" frame must not leave a key lit for good.
+        if self.touched and time.monotonic() - self.last_touch > 10:
+            self.touched.clear()
+            self.write()
+
+    def write(self, off=False):
+        data = {"touch": [] if off else sorted(self.touched.values()),
+                "held": [] if off else sorted(key_name(c) for c in self.down),
+                "latched": [] if off else sorted(key_name(m) for m, st in self.sticky.items() if st == "latched"),
+                "locked": [] if off else sorted(key_name(m) for m, st in self.sticky.items() if st == "locked"),
+                "caps": self.caps, "idle": self.idle and not off, "settings": self.settings}
+        if data == self.written:
+            return
+        self.written = data
+        try:
+            with open(OSK_KEYS + ".tmp", "w") as f:
+                json.dump(data, f)
+            os.replace(OSK_KEYS + ".tmp", OSK_KEYS)
+        except OSError as err:
+            log(f"osk keys: {err}")
+
+    def close(self):
+        if self.ui:
+            for code in list(self.down):
+                try:
+                    self.emit(code, 0)
+                except OSError:
+                    pass
+        self.sticky.clear()
+        self.write(off=True)
+        for f in (self.dev, self.ui):
+            if f:
+                try:
+                    f.close()                           # closing ends the grab
+                except OSError:
+                    pass
+
+
+class OskSerial:
+    """Incoming OSKP frames while the on-screen keyboard is up: key-touch frames go to
+    the overlay feedback; frame types are counted for the log once a minute."""
+
+    def serial_frames(self):
+        import collections
+        if not hasattr(self, "seen"):
+            self.seen = collections.Counter(); self.samples = {}; self.seen_t = time.monotonic()
+        while True:
+            i = self.serial.find(b"OSKP")
+            if i < 0:
+                self.serial = self.serial[-3:]     # keep a possibly split "OSKP"
+                break
+            if len(self.serial) < i + 6:
+                self.serial = self.serial[i:]
+                break
+            n = int.from_bytes(self.serial[i + 4:i + 6], "little")
+            if len(self.serial) < i + 6 + n:
+                self.serial = self.serial[i:]
+                break
+            fr = self.serial[i + 6:i + 6 + n]; self.serial = self.serial[i + 6 + n:]
+            if fr:
+                self.feedback.frame(fr)
+                self.seen[fr[0]] += 1
+        self.flush_seen()
+
+    def flush_seen(self, force=False):
+        if not hasattr(self, "seen"):
+            return
+        if self.seen and (force or time.monotonic() - self.seen_t > 60):
+            log("in: " + ", ".join(f"{c:02x}x{n}" if isinstance(c, int) else f"{c}x{n}"
+                                   for c, n in sorted(self.seen.items(), key=str)))
+            self.seen.clear(); self.samples.clear(); self.seen_t = time.monotonic()
+
+
+class OskBridge(OskSerial):
+    """Keyboard only (no report 80 / touchscreen): the MCU types, we keep it alive."""
+    def __init__(self, conf, bottom=False):
+        # Bottom: the same keyboard moved to the user's end of the panel (if the MCU
+        # takes an offset region; the logged 0x76 key rects show whether it did).
+        self.bottom = bottom
+        self.KEYBOARD = keyboard_region(PANEL_PX[1] - 1100 if bottom else 0)
+        tty = find_mcu_tty()
+        if tty is None:
+            raise RuntimeError("touch controller serial port not found")
+        self.level = read_level(int(conf["HAPTICS"]) or 3)
+        self.level_mtime = level_mtime()
+        self.tty = os.open(tty, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        attrs = termios.tcgetattr(self.tty)
+        attrs[0] = attrs[1] = attrs[3] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attrs[4] = attrs[5] = termios.B115200
+        termios.tcsetattr(self.tty, termios.TCSANOW, attrs)
+        self.inbuf = b""
+        self.last_ka = 0.0
+        self.clock_gap = McuBridge.suspend_gap()
+        self.start_mode()
+        self.serial = b""
+        self.feedback = KeyFeedback()
+        set_osk_state(3 if self.bottom else 1)
+        log(f"on-screen keyboard on ({'bottom' if self.bottom else 'top'}), intensity {self.level}")
+
+    write = McuBridge.write
+
+    def firmware(self):
+        """Replies to the init sequence; the 0x50 one carries the firmware and layout name."""
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            r, _, _ = select.select([self.tty], [], [], 0.05)
+            if r:
+                try:
+                    self.inbuf += os.read(self.tty, 4096)
+                except BlockingIOError:
+                    pass
+            if b"KBD_" in self.inbuf:
+                break
+        return self.inbuf.decode("latin-1")
+
+    def upload_layout(self):
+        with open(OSK_BLOB, "rb") as f:
+            data = f.read()
+        total = len(data)
+        for idx, off in enumerate(range(0, total, 498)):
+            chunk = data[off:off + 498].ljust(498, b"\0")
+            self.write(oskp(bytes([0x10, 0x10]) + idx.to_bytes(2, "little") + total.to_bytes(4, "little") + chunk), 0.01)
+        self.write(KEEPALIVE, 0.3)
+        log(f"keyboard layout uploaded ({total} bytes)")
+
+    def start_mode(self):
+        mcu_prepare(self, keyboard=True)
+        self.write(KEEPALIVE, 0.01)
+        for _ in range(9):
+            self.write(oskp(bytes([0x25, 1])), 0.005)
+        self.write(oskp(bytes([0x28, 1 if self.level else 0, self.level])), 0.01)
+        self.write(self.KEYBOARD, 0.01)
+        self.inbuf = b""
+        self.last_ka = time.monotonic()
+
+    def fds(self):
+        return [self.tty] + self.feedback.fds()
+
+    def ready(self, fd):
+        if fd != self.tty:
+            self.feedback.read_keys(fd)
+            return
+        try:
+            self.serial += os.read(self.tty, 4096)   # key events are typed by the MCU itself
+        except BlockingIOError:
+            pass
+        self.serial_frames()
+
+    def tick(self):
+        now = time.monotonic()
+        gap = McuBridge.suspend_gap()
+        if gap - self.clock_gap > 1:
+            self.clock_gap = gap
+            log("resumed from suspend; re-initialising the on-screen keyboard")
+            mcu_forget()
+            self.start_mode()
+        elif now - self.last_ka >= 1:
+            self.write(KEEPALIVE, 0)
+            self.last_ka = now
+            self.flush_seen()
+            self.feedback.tick()
+            mtime = level_mtime()
+            if mtime != self.level_mtime:
+                self.level_mtime = mtime
+                level = read_level(self.level)
+                if level != self.level:
+                    self.level = level
+                    self.write(oskp(bytes([0x28, 1 if level else 0, level])), 0)
+
+    def close(self):
+        self.flush_seen(force=True)
+        self.feedback.close()
+        set_osk_state(0)
+        try:
+            for f in MODE_OFF:
+                self.write(f)
+        except OSError:
+            pass
+        try:
+            os.close(self.tty)
+        except OSError:
+            pass
+        log("on-screen keyboard off")
+
+
+# Lenovo's own on-screen layout: touchpad under the keyboard, click buttons at its foot
+# (bottom-panel pixels, from the Windows capture).
+OSK_PAD = {"LEFT": 893 / 2880, "RIGHT": 1987 / 2880, "TOP": 1100 / 1800, "BOTTOM": 1.0,
+           "BUTTON_HEIGHT": 127 / 1800}
+
+
+class OskTouchpad(OskSerial, McuBridge):
+    """Keyboard plus the haptic touchpad below it: McuBridge geometry under the keys."""
+
+    def __init__(self, src, conf, hidraw, tty):
+        self.inbuf = b""
+        self.serial = b""
+        self.feedback = KeyFeedback()
+        super().__init__(src, dict(conf, **OSK_PAD, HAPTICS=int(conf["HAPTICS"]) or 3), hidraw, tty)
+        set_osk_state(2)
+        log("on-screen keyboard with touchpad on")
+
+    firmware = OskBridge.firmware
+    upload_layout = OskBridge.upload_layout
+
+    def start_mode(self):
+        mcu_prepare(self, keyboard=True)
+        super().start_mode()                 # rects, mode, intensity
+        self.write(KEYBOARD_MODE, 0.01)
+
+    def fds(self):
+        return super().fds() + self.feedback.fds()
+
+    def ready(self, fd):
+        if fd in self.feedback.fds():
+            self.feedback.read_keys(fd)
+        elif fd == self.tty:
+            try:
+                self.serial += os.read(self.tty, 4096)
+            except BlockingIOError:
+                pass
+            self.serial_frames()
+        else:
+            super().ready(fd)
+            self.feedback.activity()
+            if not hasattr(self, "seen"):
+                import collections
+                self.seen = collections.Counter(); self.samples = {}; self.seen_t = time.monotonic()
+            self.seen["hidraw"] += 1
+
+    def tick(self):
+        super().tick()
+        self.flush_seen()
+        self.feedback.tick()
+
+    def close(self):
+        self.flush_seen(force=True)
+        self.feedback.close()
+        set_osk_state(0)
+        super().close()
+
+
+class OpenGesture:
+    """With the keyboard off the screen and the on-screen keyboard off: both hands on
+    the bottom screen (8+ fingers for a moment) turn the on-screen keyboard on. Only
+    reads the touchscreen; touches still reach the compositor as usual."""
+    NAME = "INGENIC Gadget Serial and keyboard Touchscreen Bottom"
+    FINGERS = 8
+    HOLD = 0.1
+
+    def __init__(self):
+        self.dev = None
+        for path in evdev.list_devices():
+            try:
+                dev = evdev.InputDevice(path)
+            except OSError:
+                continue
+            if dev.name == self.NAME:
+                self.dev = dev
+                break
+            dev.close()
+        if self.dev is None:
+            raise OSError("bottom touchscreen not found")
+        slots = dict(self.dev.capabilities().get(e.EV_ABS, [])).get(e.ABS_MT_SLOT)
+        self.max = (slots.max + 1) if slots else 10
+        self.fingers = min(self.FINGERS, self.max)
+        self.slot = 0
+        self.ids = {}
+        self.since = None
+
+    def fd(self):
+        return self.dev.fd
+
+    def ready(self):
+        try:
+            for ev in self.dev.read():
+                if ev.type == e.EV_ABS and ev.code == e.ABS_MT_SLOT:
+                    self.slot = ev.value
+                elif ev.type == e.EV_ABS and ev.code == e.ABS_MT_TRACKING_ID:
+                    if ev.value < 0:
+                        self.ids.pop(self.slot, None)
+                    else:
+                        self.ids[self.slot] = ev.value
+                elif ev.type == e.EV_SYN and ev.code == e.SYN_DROPPED:
+                    self.ids.clear()
+        except BlockingIOError:
+            pass
+        return self.check()
+
+    def check(self):
+        if len(self.ids) < self.fingers:
+            self.since = None
+            return False
+        now = time.monotonic()
+        if self.since is None:
+            self.since = now
+        return now - self.since >= self.HOLD
+
+    def close(self):
+        try:
+            self.dev.close()
+        except OSError:
+            pass
+
+
+def make_osk(conf, mode):
+    if mode != "touchpad":
+        return OskBridge(conf, bottom=mode == "bottom")
+    src = find_source()
+    if src is not None:
+        hidraw, tty = find_mcu_nodes(src)
+        if hidraw and tty:
+            try:
+                return OskTouchpad(src, conf, hidraw, tty)
+            except (OSError, RuntimeError, termios.error) as err:
+                log(f"touchpad under the keyboard unavailable: {err}")
+        src.close()
+    return OskBridge(conf)
+
+
+def main():
+    bridge = None
+    running = True
+
+    def stop(*_):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    log("started")
+    set_osk_state(False)
+    mode = None                     # "touchpad", "osk:<placement>" or None
+    gesture = None                  # OpenGesture while it can open the keyboard
+    gap = McuBridge.suspend_gap()
+    while running:
+        if McuBridge.suspend_gap() - gap > 1:      # slept, maybe with no bridge up
+            gap = McuBridge.suspend_gap()
+            mcu_forget()
+        pos = kb_position()
+        want = "touchpad" if pos == 1 else "osk:" + osk_mode() if pos == 0 and osk_wanted() else None
+        if bridge is not None and want != mode:
+            bridge.close()
+            bridge = None
+            log(f"{mode} off")
+            mode = None
+        if bridge is None and want == "touchpad":
+            src = find_source()
+            if src is None:
+                time.sleep(1)
+                continue
+            try:
+                bridge = make_bridge(src, load_conf())
+                mode = want
+                log("touchpad on")
+            except OSError as err:
+                log(f"could not start: {err}")
+                src.close()
+                time.sleep(2)
+                continue
+        elif bridge is None and want and want.startswith("osk:"):
+            try:
+                bridge = make_osk(load_conf(), want[4:])
+                mode = want
+            except (OSError, RuntimeError, termios.error) as err:
+                log(f"on-screen keyboard: {err}")
+                time.sleep(2)
+                continue
+
+        if bridge is None:
+            if pos == 0 and gesture is None:
+                try:
+                    gesture = OpenGesture()
+                    log(f"open gesture: {gesture.fingers} fingers ({gesture.max} touch slots)")
+                except OSError as err:
+                    log(f"open gesture unavailable: {err}")
+                    gesture = False          # do not retry every loop
+            elif pos != 0 and gesture:
+                gesture.close()
+                gesture = None
+            elif pos != 0:
+                gesture = None
+            if gesture:
+                try:
+                    r, _, _ = select.select([gesture.fd()], [], [], 0.15)
+                    if (gesture.ready() if r else gesture.check()):
+                        log("open gesture: on-screen keyboard on")
+                        with open(OSK_FILE, "w") as f:
+                            f.write("1\n")
+                        gesture.close()
+                        gesture = None
+                except OSError as err:
+                    log(f"open gesture: {err}")
+                    gesture.close()
+                    gesture = None
+                    time.sleep(1)
+            else:
+                time.sleep(0.15)
+            continue
+        if gesture:
+            gesture.close()
+            gesture = None
+        try:
+            ready, _, _ = select.select(bridge.fds(), [], [], 0.15)
+            for fd in ready:
+                bridge.ready(fd)
+            bridge.tick()
+        except OSError as err:
+            # The Ingenic chip can re-enumerate; start over with the new node.
+            log(f"source lost: {err}")
+            mcu_forget()
+            try:
+                bridge.close()
+            except OSError:
+                pass
+            bridge = None
+            mode = None
+            time.sleep(1)
+    if bridge is not None:
+        bridge.close()
+    log("stopped")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

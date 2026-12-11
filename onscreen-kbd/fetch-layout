@@ -1,0 +1,82 @@
+#!/bin/bash
+# Gets Lenovo's on-screen keyboard layout (US) for the touch controller into
+# onscreen-kbd/US.bin, where touchpad/install.sh picks it up. The file is Lenovo's
+# and is not part of this repository. It is looked for, in this order:
+#
+#   1. a path given as argument (the file itself, or a Windows mount point)
+#   2. the Windows installation on this laptop (read only; mounted with udisks if needed)
+#   3. Lenovo's "YogaBook9 Solutions" installer from download.lenovo.com (885 MB),
+#      after asking, or straight away with --download; needs innoextract
+#
+#   onscreen-kbd/fetch-layout [--download] [path]
+# Run as your own user.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+
+REL="Program Files/Lenovo/YB9App/GraphicsOsk/BIN/L/US.bin"
+SHA256=3bedb7da7b15b74040eb9f1bddde63ba57f8801d0b6b1a22e1581e88421b829e   # Standard_KBD_1.0.2
+SETUP_URL=https://download.lenovo.com/consumer/mobiles/yogabook_solutions_setup_3.0.0.51.exe
+SETUP_SHA256=98f77638df1b4d8f177a5e56e02f37379ee5dc44de485f97bf09d55772c924b0
+SETUP_PATH="pf/Lenovo/YB9App/GraphicsOsk/BIN/L/US.bin"
+
+download=0
+[[ ${1:-} == --download ]] && { download=1; shift; }
+
+found=""
+check() { [[ -f $1 ]] && found=$1; }
+
+finish() {
+  install -m 0644 "$1" US.bin
+  if [[ $(sha256sum US.bin | cut -d' ' -f1) == "$SHA256" ]]; then
+    echo "got the keyboard layout from $2 -> $(pwd)/US.bin"
+  else
+    echo "note: $2 has a different version than the one tested here; it may still work" >&2
+  fi
+  echo "now run: sudo bash $(dirname "$(pwd)")/touchpad/install.sh   (install.sh does this for you)"
+  exit 0
+}
+
+# 1. given path
+if [[ -n ${1:-} ]]; then
+  [[ -d $1 ]] && check "$1/$REL" || check "$1"
+  [[ -n $found ]] && finish "$found" "$1"
+  echo "not found: $1" >&2; exit 1
+fi
+
+# 2. Windows on this laptop
+mounted=()
+cleanup() { for dev in "${mounted[@]}"; do udisksctl unmount -b "$dev" >/dev/null 2>&1 || true; done; }
+trap cleanup EXIT
+if (( ! download )); then
+  while read -r mnt; do
+    check "$mnt/$REL" && break
+  done < <(findmnt -rn -t ntfs,ntfs3,fuseblk -o TARGET | sed 's/\\x20/ /g')
+  if [[ -z $found ]]; then
+    while read -r dev fstype mnt; do
+      [[ $fstype == ntfs && -z $mnt ]] || continue
+      if udisksctl mount -b "$dev" -o ro >/dev/null 2>&1; then
+        mounted+=("$dev")
+        mnt=$(findmnt -rn -S "$dev" -o TARGET | head -1 | sed 's/\\x20/ /g')
+        check "$mnt/$REL" && break
+      fi
+    done < <(lsblk -rpno NAME,FSTYPE,MOUNTPOINT)
+  fi
+  [[ -n $found ]] && finish "$found" "Windows ($found)"
+  echo "Lenovo's keyboard layout is not on a Windows partition here (none, or encrypted)."
+  if [[ -t 0 ]]; then
+    read -rp "Download Lenovo's YogaBook9 Solutions installer (885 MB) and take it from there? [y/N] " a
+    [[ $a == [yY]* ]] || { echo "skipped; the on-screen keyboard stays off" >&2; exit 1; }
+  else
+    echo "run '$0 --download' to get it from Lenovo's installer (885 MB)" >&2; exit 1
+  fi
+fi
+
+# 3. Lenovo's installer
+command -v innoextract >/dev/null || { echo "needs innoextract: sudo pacman -S innoextract" >&2; exit 1; }
+tmp=$(mktemp -d); trap 'cleanup; rm -rf "$tmp"' EXIT
+echo "downloading $SETUP_URL"
+curl -fL --progress-bar -o "$tmp/setup.exe" "$SETUP_URL"
+[[ $(sha256sum "$tmp/setup.exe" | cut -d' ' -f1) == "$SETUP_SHA256" ]] || {
+  echo "the installer's checksum does not match: Lenovo may have replaced it; stopping" >&2; exit 1; }
+innoextract -s -I "$SETUP_PATH" -d "$tmp/out" "$tmp/setup.exe"
+finish "$tmp/out/$SETUP_PATH" "Lenovo's installer"

@@ -1,0 +1,754 @@
+{
+ "panel": [
+  2880,
+  1800
+ ],
+ "note": "MCU keyboard mode, BIN/L/US.bin (Standard_KBD_1.0.2). Rects in bottom-panel pixels, measured from 0x76 events; top-row keys F10-F14 and the last two were not observed typing anything. 'shift' = label while Shift is held; 'letter' keys also follow Caps Lock. Top row: 16 keys (measured with and without Fn); 'fn' = label while Fn is held; the five keys before Del only type with Fn. 'action' keys come as 0x77 app keys (id 0x3c settings, 0x3d close); yogabook-touchpad handles them.",
+ "keys": [
+  {
+   "x": 22,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "Esc",
+   "code": "ESC"
+  },
+  {
+   "x": 180,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰝟",
+   "code": "MUTE",
+   "fn": "F1"
+  },
+  {
+   "x": 338,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰝞",
+   "code": "VOLUMEDOWN",
+   "fn": "F2"
+  },
+  {
+   "x": 496,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰝝",
+   "code": "VOLUMEUP",
+   "fn": "F3"
+  },
+  {
+   "x": 654,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰍭",
+   "code": "MICMUTE",
+   "fn": "F4"
+  },
+  {
+   "x": 812,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰃞",
+   "code": "BRIGHTNESSDOWN",
+   "fn": "F5"
+  },
+  {
+   "x": 970,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰃠",
+   "code": "BRIGHTNESSUP",
+   "fn": "F6"
+  },
+  {
+   "x": 1128,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰍹",
+   "code": "SUPER+P",
+   "fn": "F7"
+  },
+  {
+   "x": 1286,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰒓",
+   "code": "SUPER+I",
+   "fn": "F8"
+  },
+  {
+   "x": 1444,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰌾",
+   "code": "SUPER+L",
+   "fn": "F9"
+  },
+  {
+   "x": 1602,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "",
+   "code": null,
+   "fn": "F10"
+  },
+  {
+   "x": 1760,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "",
+   "code": null,
+   "fn": "F11"
+  },
+  {
+   "x": 1918,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "",
+   "code": null,
+   "fn": "F12"
+  },
+  {
+   "x": 2076,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "",
+   "code": null,
+   "fn": "Ins"
+  },
+  {
+   "x": 2234,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "",
+   "code": null,
+   "fn": "PrtSc"
+  },
+  {
+   "x": 2392,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "Del",
+   "code": "DELETE"
+  },
+  {
+   "x": 22,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "`",
+   "code": "GRAVE",
+   "shift": "~"
+  },
+  {
+   "x": 212,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "1",
+   "code": "1",
+   "shift": "!"
+  },
+  {
+   "x": 402,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "2",
+   "code": "2",
+   "shift": "@"
+  },
+  {
+   "x": 592,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "3",
+   "code": "3",
+   "shift": "#"
+  },
+  {
+   "x": 782,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "4",
+   "code": "4",
+   "shift": "$"
+  },
+  {
+   "x": 972,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "5",
+   "code": "5",
+   "shift": "%"
+  },
+  {
+   "x": 1162,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "6",
+   "code": "6",
+   "shift": "^"
+  },
+  {
+   "x": 1352,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "7",
+   "code": "7",
+   "shift": "&"
+  },
+  {
+   "x": 1542,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "8",
+   "code": "8",
+   "shift": "*"
+  },
+  {
+   "x": 1732,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "9",
+   "code": "9",
+   "shift": "("
+  },
+  {
+   "x": 1922,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "0",
+   "code": "0",
+   "shift": ")"
+  },
+  {
+   "x": 2112,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "-",
+   "code": "MINUS",
+   "shift": "_"
+  },
+  {
+   "x": 2302,
+   "y": 150,
+   "w": 180,
+   "h": 170,
+   "label": "=",
+   "code": "EQUAL",
+   "shift": "+"
+  },
+  {
+   "x": 2492,
+   "y": 150,
+   "w": 364,
+   "h": 170,
+   "label": "󰁮",
+   "code": "BACKSPACE"
+  },
+  {
+   "x": 22,
+   "y": 330,
+   "w": 272,
+   "h": 170,
+   "label": "Tab",
+   "code": "TAB"
+  },
+  {
+   "x": 304,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "q",
+   "code": "Q",
+   "shift": "Q",
+   "letter": true
+  },
+  {
+   "x": 494,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "w",
+   "code": "W",
+   "shift": "W",
+   "letter": true
+  },
+  {
+   "x": 684,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "e",
+   "code": "E",
+   "shift": "E",
+   "letter": true
+  },
+  {
+   "x": 874,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "r",
+   "code": "R",
+   "shift": "R",
+   "letter": true
+  },
+  {
+   "x": 1064,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "t",
+   "code": "T",
+   "shift": "T",
+   "letter": true
+  },
+  {
+   "x": 1254,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "y",
+   "code": "Y",
+   "shift": "Y",
+   "letter": true
+  },
+  {
+   "x": 1444,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "u",
+   "code": "U",
+   "shift": "U",
+   "letter": true
+  },
+  {
+   "x": 1634,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "i",
+   "code": "I",
+   "shift": "I",
+   "letter": true
+  },
+  {
+   "x": 1824,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "o",
+   "code": "O",
+   "shift": "O",
+   "letter": true
+  },
+  {
+   "x": 2014,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "p",
+   "code": "P",
+   "shift": "P",
+   "letter": true
+  },
+  {
+   "x": 2204,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "[",
+   "code": "LEFTBRACE",
+   "shift": "{"
+  },
+  {
+   "x": 2394,
+   "y": 330,
+   "w": 180,
+   "h": 170,
+   "label": "]",
+   "code": "RIGHTBRACE",
+   "shift": "}"
+  },
+  {
+   "x": 2584,
+   "y": 330,
+   "w": 272,
+   "h": 170,
+   "label": "\\",
+   "code": "BACKSLASH",
+   "shift": "|"
+  },
+  {
+   "x": 22,
+   "y": 510,
+   "w": 324,
+   "h": 170,
+   "label": "Caps",
+   "code": "CAPSLOCK"
+  },
+  {
+   "x": 356,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "a",
+   "code": "A",
+   "shift": "A",
+   "letter": true
+  },
+  {
+   "x": 546,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "s",
+   "code": "S",
+   "shift": "S",
+   "letter": true
+  },
+  {
+   "x": 736,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "d",
+   "code": "D",
+   "shift": "D",
+   "letter": true
+  },
+  {
+   "x": 926,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "f",
+   "code": "F",
+   "shift": "F",
+   "letter": true
+  },
+  {
+   "x": 1116,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "g",
+   "code": "G",
+   "shift": "G",
+   "letter": true
+  },
+  {
+   "x": 1306,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "h",
+   "code": "H",
+   "shift": "H",
+   "letter": true
+  },
+  {
+   "x": 1496,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "j",
+   "code": "J",
+   "shift": "J",
+   "letter": true
+  },
+  {
+   "x": 1686,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "k",
+   "code": "K",
+   "shift": "K",
+   "letter": true
+  },
+  {
+   "x": 1876,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "l",
+   "code": "L",
+   "shift": "L",
+   "letter": true
+  },
+  {
+   "x": 2066,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": ";",
+   "code": "SEMICOLON",
+   "shift": ":"
+  },
+  {
+   "x": 2256,
+   "y": 510,
+   "w": 180,
+   "h": 170,
+   "label": "'",
+   "code": "APOSTROPHE",
+   "shift": "\""
+  },
+  {
+   "x": 2446,
+   "y": 510,
+   "w": 410,
+   "h": 170,
+   "label": "Enter",
+   "code": "ENTER"
+  },
+  {
+   "x": 22,
+   "y": 690,
+   "w": 420,
+   "h": 170,
+   "label": "Shift",
+   "code": "LEFTSHIFT"
+  },
+  {
+   "x": 452,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "z",
+   "code": "Z",
+   "shift": "Z",
+   "letter": true
+  },
+  {
+   "x": 642,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "x",
+   "code": "X",
+   "shift": "X",
+   "letter": true
+  },
+  {
+   "x": 832,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "c",
+   "code": "C",
+   "shift": "C",
+   "letter": true
+  },
+  {
+   "x": 1022,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "v",
+   "code": "V",
+   "shift": "V",
+   "letter": true
+  },
+  {
+   "x": 1212,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "b",
+   "code": "B",
+   "shift": "B",
+   "letter": true
+  },
+  {
+   "x": 1402,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "n",
+   "code": "N",
+   "shift": "N",
+   "letter": true
+  },
+  {
+   "x": 1592,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "m",
+   "code": "M",
+   "shift": "M",
+   "letter": true
+  },
+  {
+   "x": 1782,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": ",",
+   "code": "COMMA",
+   "shift": "<"
+  },
+  {
+   "x": 1972,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": ".",
+   "code": "DOT",
+   "shift": ">"
+  },
+  {
+   "x": 2162,
+   "y": 690,
+   "w": 180,
+   "h": 170,
+   "label": "/",
+   "code": "SLASH",
+   "shift": "?"
+  },
+  {
+   "x": 2352,
+   "y": 690,
+   "w": 504,
+   "h": 170,
+   "label": "Shift",
+   "code": "RIGHTSHIFT"
+  },
+  {
+   "x": 22,
+   "y": 870,
+   "w": 205,
+   "h": 190,
+   "label": "Ctrl",
+   "code": "LEFTCTRL"
+  },
+  {
+   "x": 238,
+   "y": 870,
+   "w": 205,
+   "h": 190,
+   "label": "Fn",
+   "code": null
+  },
+  {
+   "x": 452,
+   "y": 870,
+   "w": 180,
+   "h": 190,
+   "label": "Super",
+   "code": "LEFTMETA"
+  },
+  {
+   "x": 642,
+   "y": 870,
+   "w": 180,
+   "h": 190,
+   "label": "Alt",
+   "code": "LEFTALT"
+  },
+  {
+   "x": 832,
+   "y": 870,
+   "w": 940,
+   "h": 190,
+   "label": "",
+   "code": "SPACE"
+  },
+  {
+   "x": 1782,
+   "y": 870,
+   "w": 180,
+   "h": 190,
+   "label": "Alt",
+   "code": "RIGHTALT"
+  },
+  {
+   "x": 1972,
+   "y": 870,
+   "w": 205,
+   "h": 190,
+   "label": "󰍬",
+   "code": "SUPER+H"
+  },
+  {
+   "x": 2188,
+   "y": 870,
+   "w": 205,
+   "h": 190,
+   "label": "󰁍",
+   "code": "LEFT"
+  },
+  {
+   "x": 2402,
+   "y": 870,
+   "w": 239,
+   "h": 90,
+   "label": "󰁝",
+   "code": "UP"
+  },
+  {
+   "x": 2652,
+   "y": 870,
+   "w": 205,
+   "h": 190,
+   "label": "󰁔",
+   "code": "RIGHT"
+  },
+  {
+   "x": 2402,
+   "y": 970,
+   "w": 239,
+   "h": 90,
+   "label": "󰁅",
+   "code": "DOWN"
+  },
+  {
+   "x": 2550,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰧹",
+   "code": null,
+   "action": "settings"
+  },
+  {
+   "x": 2708,
+   "y": 40,
+   "w": 148,
+   "h": 100,
+   "label": "󰌏",
+   "code": null,
+   "action": "close"
+  }
+ ]
+}

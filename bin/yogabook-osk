@@ -1,0 +1,21 @@
+#!/bin/bash
+# On-screen keyboard on the bottom screen (only while the physical keyboard is off it).
+#   yogabook-osk [on|off|toggle]   no argument: print the current switch (on/off)
+#   yogabook-osk mode [touchpad|top|bottom]   keyboard with the touchpad under it,
+#                                             or the keyboard alone at the top or bottom
+f=/var/lib/yogabook/osk-enabled
+m=/var/lib/yogabook/osk-mode
+cur=$(cat "$f" 2>/dev/null || echo 0)
+case ${1:-} in
+  "") [[ $cur == 1 ]] && echo on || echo off ;;
+  on) echo 1 > "$f" ;;
+  off) echo 0 > "$f" ;;
+  mode)
+    case ${2:-} in
+      "") cat "$m" 2>/dev/null || echo touchpad ;;
+      touchpad|top|bottom) echo "$2" > "$m" ;;
+      *) echo "usage: yogabook-osk mode [touchpad|top|bottom]" >&2; exit 2 ;;
+    esac ;;
+  toggle) [[ $cur == 1 ]] && echo 0 > "$f" || echo 1 > "$f" ;;
+  *) echo "usage: yogabook-osk [on|off|toggle|mode ...]" >&2; exit 2 ;;
+esac
