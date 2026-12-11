@@ -6,6 +6,9 @@ keyboard lies on it, and a **haptic on-screen keyboard** when it does not, just 
 Windows. It talks to the laptop's touch controller the way Lenovo's own software does,
 worked out from USB captures; no firmware is changed.
 
+> **Full disclosure: 100% vibe coded.** The reverse engineering and all the code were
+> done by an AI coding agent (Claude Code), steered and tested by hand on one 9i.
+
 ![The on-screen keyboard with its touchpad on the bottom screen](docs/on-screen-keyboard.png)
 
 ## What you get
