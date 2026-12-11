@@ -31,7 +31,7 @@ worked out from USB captures; no firmware is changed.
 - dims to faint outlines after 30 s (OLED burn-in); the touch that wakes it types nothing
 
 **Rotation**: both screens rotate together with the accelerometer (laptop, upside down,
-book mode), and pen and touch follow. Super+Ctrl+R locks rotation if you bind it (see
+book mode), and pen and touch follow. Super+Shift+Alt+R locks rotation if you bind it (see
 below).
 
 **Speakers that sound right**: out of the box Linux takes this laptop's audio for a
@@ -77,7 +77,7 @@ after an update of the service).
 Rotation lock on a key, in `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + CTRL + R", "Toggle rotation lock", "yogabook-rotate lock toggle")
+o.bind("SUPER + SHIFT + ALT + R", "Toggle rotation lock", "yogabook-rotate lock toggle")
 ```
 
 Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).

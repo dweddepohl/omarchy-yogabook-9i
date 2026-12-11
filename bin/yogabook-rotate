@@ -62,6 +62,9 @@ BLACKOUT_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-blackout"
 STRIP_COVERED=518
 
 TOUCHPAD_CONF=/etc/yogabook-touchpad.conf
+# On-screen keyboard of the touchpad service: 0 = off, 1 = top, 2 = with the touchpad
+# under it (the whole bottom screen covered), 3 = bottom.
+OSK_STATE=/run/yogabook/osk
 TOUCHPAD_PARK="3000x0"   # away from eDP-1 (1440 wide): the pointer cannot get there
 
 # Touchpad area in logical pixels "x y w h k" (from the service's config);
@@ -94,9 +97,17 @@ kb_position() {
   [[ $v =~ ^[012]$ ]] && echo "$v" || echo 0   # when unsure: off, the screen stays on
 }
 
+# State of the bottom screen: the keyboard position, with "osk" appended when the
+# keyboard is off and the on-screen keyboard with touchpad covers the whole screen.
+dock_state() {
+  local kb; kb=$(kb_position)
+  if (( kb == 0 )) && [[ $(cat "$OSK_STATE" 2>/dev/null) == 2 ]]; then echo "0osk"; else echo "$kb"; fi
+}
+
 apply() {
-  local o=$1 t1 p1 t2 p2 ti kb
-  kb=$(kb_position)
+  local o=$1 t1 p1 t2 p2 ti kb ds
+  ds=$(dock_state)
+  kb=${ds%osk}
   # With the keyboard on, it is an ordinary laptop: always upright.
   if (( kb )); then
     read -r t1 p1 t2 p2 ti < <(layout normal)
@@ -106,13 +117,16 @@ apply() {
 
   local bottom_monitor bottom_on=true reserved=0 blackout="off"
   (( kb == 2 )) && reserved=$STRIP_COVERED && blackout="strip $STRIP_COVERED"
-  if (( kb == 1 )); then
-    # Virtual touchpad (yogabook-touchpad service): the screen stays on for the
-    # outline, but away from eDP-1 so the pointer cannot go there.
+  if (( kb == 1 )) || [[ $ds == 0osk ]]; then
+    # Virtual touchpad (yogabook-touchpad service), or the on-screen keyboard with
+    # the touchpad under it: the screen stays on, but away from eDP-1 so the pointer
+    # cannot go there.
     move_windows_off_bottom
     bottom_monitor="hl.monitor({ output = \"eDP-2\", disabled = false, mode = \"$MODE\", position = \"$TOUCHPAD_PARK\", scale = $SCALE, transform = 0, reserved_area = { bottom = 0 } })"
-    bottom_on=false   # pen and touch: the touchpad service takes over the touchscreen
-    blackout="touchpad $(touchpad_rect)"
+    if (( kb == 1 )); then
+      bottom_on=false   # pen and touch: the touchpad service takes over the touchscreen
+      blackout="touchpad $(touchpad_rect)"
+    fi
   else
     bottom_monitor="hl.monitor({ output = \"eDP-2\", disabled = false, mode = \"$MODE\", position = \"$p2\", scale = $SCALE, transform = $t2, reserved_area = { bottom = $reserved } })"
   fi
@@ -126,8 +140,14 @@ apply() {
     hl.device({ name = \"$DEV-stylus-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
     hl.device({ name = \"$DEV-touchscreen-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
   " >/dev/null
+  # A pointer that was on the bottom screen is now stuck on the parked one: back to
+  # the top screen.
+  if [[ $bottom_monitor == *"$TOUCHPAD_PARK"* ]] &&
+     [[ $(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name') == eDP-2 ]]; then
+    hyprctl eval 'hl.dispatch(hl.dsp.focus({ monitor = "eDP-1" }))' >/dev/null
+  fi
   echo "$o" >"$CURRENT_FILE"   # the sensor orientation, to return to when the keyboard comes off
-  echo "$kb" >"$DOCK_APPLIED_FILE"
+  echo "$ds" >"$DOCK_APPLIED_FILE"
   # Black area / touchpad outline (plugin daan.yogabook-blackout).
   echo "$blackout" >"$BLACKOUT_FILE"
 }
@@ -163,7 +183,7 @@ daemon() {
   exec {lock}>"${XDG_RUNTIME_DIR:-/tmp}/yogabook-rotate.lock"
   flock -n "$lock" || { echo "already running" >&2; exit 0; }
 
-  local pending="" line o rc sensor sensor_pid watcher_pid kb kb_seen=""
+  local pending="" line o rc sensor sensor_pid watcher_pid kb kb_seen="" applied
   watch_reloads &
   watcher_pid=$!
   # On exit, stop everything this script started (socat in the watcher too).
@@ -185,12 +205,15 @@ daemon() {
         (( rc > 128 )) || break          # monitor-sensor stopped: start it again
         # Keyboard moved? Apply once the position is stable for a tick (sliding it
         # gives short intermediate positions).
-        kb=$(kb_position)
-        if [[ $kb != "$(cat "$DOCK_APPLIED_FILE" 2>/dev/null)" ]]; then
+        # The on-screen keyboard opening or closing counts too (dock_state).
+        kb=$(dock_state)
+        applied=$(cat "$DOCK_APPLIED_FILE" 2>/dev/null)
+        if [[ $kb != "$applied" ]]; then
           if [[ $kb == "$kb_seen" ]]; then
             o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
-            if (( kb == 0 )) && [[ ! -f $LOCK_FILE ]]; then o=$(sensor_orientation || echo "$o"); fi
-            apply "$o"; kb_message "$kb"
+            if [[ ${kb%osk} == 0 ]] && [[ ! -f $LOCK_FILE ]]; then o=$(sensor_orientation || echo "$o"); fi
+            apply "$o"
+            [[ ${kb%osk} != "${applied%osk}" ]] && kb_message "${kb%osk}"
           fi
           kb_seen=$kb
         else
@@ -231,7 +254,7 @@ case "${1:-status}" in
     echo "orientation: $(cat "$CURRENT_FILE" 2>/dev/null || echo unknown)"
     echo "sensor: $(sensor_orientation || echo unknown)"
     echo "locked: $([[ -f $LOCK_FILE ]] && echo yes || echo no)"
-    echo "keyboard: $(kb_position) (applied: $(cat "$DOCK_APPLIED_FILE" 2>/dev/null || echo ?)) [0=off 1=top 2=bottom]"
+    echo "keyboard: $(kb_position) (applied: $(cat "$DOCK_APPLIED_FILE" 2>/dev/null || echo ?)) [0=off 1=top 2=bottom, osk = on-screen keyboard with touchpad]"
     ;;
   *) sed -n '2,21p' "$0"; exit 1 ;;
 esac
