@@ -1,6 +1,6 @@
 # omarchy-yogabook-9i
 
-Virtual input for the **Lenovo Yoga Book 9i (14IAH10, 2025, machine type 83KJ)** on
+Virtual input and speaker fix for the **Lenovo Yoga Book 9i (14IAH10, 2025, machine type 83KJ)** on
 [Omarchy](https://omarchy.org): the bottom screen becomes a **haptic touchpad** when the
 keyboard lies on it, and a **haptic on-screen keyboard** when it does not, just like on
 Windows. It talks to the laptop's touch controller the way Lenovo's own software does,
@@ -33,6 +33,13 @@ worked out from USB captures; no firmware is changed.
 **Rotation**: both screens rotate together with the accelerometer (laptop, upside down,
 book mode), and pen and touch follow. Super+Ctrl+R locks rotation if you bind it (see
 below).
+
+**Speakers that sound right**: out of the box Linux takes this laptop's audio for a
+Legion gaming laptop, and the speakers lose nearly everything above 4 kHz: muffled, like
+someone talking in a box. One driver option fixes it (measured flat to 16 kHz again, and
+fuller bass); it takes effect after a reboot. Want only this? Copy
+[`audio/yogabook-audio.conf`](audio/yogabook-audio.conf) to `/etc/modprobe.d/` and
+reboot.
 
 **Bar widget** (keyboard icon): haptics strength (off, light, medium, strong), on-screen
 keyboard on or off, and its layout.
@@ -94,6 +101,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | `daan.yogabook` | `plugins/`, bar widget | Settings popup, and draws the on-screen keyboard. |
 | `daan.yogabook-blackout` | `plugins/`, shell service | Blacks out the covered part of the bottom screen and draws the touchpad outline. |
 | `yogabook-rotate` | `bin/` | Rotation, keyboard dock positions, pen and touch mapping. |
+| speaker fix | `audio/`, `/etc/modprobe.d/` | The kernel picks the Realtek fixup for PCI SSID 17aa:3813, which belongs to a Legion 7i; `hda_model=alc287-yoga9-bass-spk-pin` gives the codec the speaker routing of its Yoga siblings instead. The proper fix is a codec-SSID quirk (17aa:390b) in the kernel. |
 
 The controller's serial protocol (`OSKP` frames) as far as it is known:
 [`haptics/PROTOCOL.md`](haptics/PROTOCOL.md). `haptics/yb9-haptics` is a small tool to

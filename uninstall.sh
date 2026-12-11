@@ -23,7 +23,8 @@ sudo bash -c '
   systemctl disable --now yogabook-touchpad.service yogabook-hid-bpf.service 2>/dev/null
   rm -f /etc/systemd/system/yogabook-touchpad.service /etc/systemd/system/yogabook-hid-bpf.service \
         /etc/udev/rules.d/70-yogabook-hid-bpf.rules \
-        /usr/local/bin/yogabook-touchpad /usr/local/bin/yogabook-hid-bpf
+        /usr/local/bin/yogabook-touchpad /usr/local/bin/yogabook-hid-bpf \
+        /etc/modprobe.d/yogabook-audio.conf
   rm -rf /usr/local/lib/yogabook /var/lib/yogabook /run/yogabook
   rm -rf /sys/fs/bpf/yb9 2>/dev/null
   f=/etc/libinput/local-overrides.quirks

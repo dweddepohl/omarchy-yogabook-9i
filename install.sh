@@ -36,6 +36,7 @@ say "System services (sudo)"
 sudo bash onscreen-kbd/install.sh     # libinput quirks (take effect at the next login)
 sudo bash haptics/hid-bpf/install.sh  # HID-BPF fixup that exposes the touchpad report
 sudo bash touchpad/install.sh         # yogabook-touchpad service
+sudo install -m 0644 audio/yogabook-audio.conf /etc/modprobe.d/yogabook-audio.conf  # speaker fix (after reboot)
 
 # --- user parts --------------------------------------------------------------
 say "Commands, plugins and autostart"
@@ -58,7 +59,8 @@ pgrep -f 'yogabook-rotate daemon' >/dev/null || setsid -f ~/.local/bin/yogabook-
 say "Done"
 cat <<EOF
 Log out and back in once: libinput reads the quirks that keep the on-screen
-keyboard and the touchpad working in tablet mode only at login.
+keyboard and the touchpad working in tablet mode only at login. The speaker fix
+takes effect after the next reboot.
 
   keyboard on the top of the bottom screen   -> virtual touchpad with haptic buttons
   keyboard off the screen                    -> eight fingers (both hands) on the bottom
