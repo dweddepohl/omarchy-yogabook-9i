@@ -105,6 +105,13 @@ Logs: `journalctl -u yogabook-touchpad`.
 - The eight fingers that open the keyboard also reach the app under them as touches.
 - Other models and other keyboard layouts are untested.
 
+## Credits
+
+- **Dave Carey** for `lenovo-yb9-kbdock`, the kernel driver that reports where the
+  keyboard lies; everything here starts from it.
+- [Omarchy](https://omarchy.org) and its shell, which make plugins like these easy to
+  write.
+
 ## License
 
 MIT, except `haptics/hid-bpf/yb9-report80.bpf.c`, which is GPL-2.0 as the kernel requires
