@@ -24,6 +24,7 @@ sudo bash -c '
   rm -f /etc/systemd/system/yogabook-touchpad.service /etc/systemd/system/yogabook-hid-bpf.service \
         /etc/udev/rules.d/70-yogabook-hid-bpf.rules \
         /usr/local/bin/yogabook-touchpad /usr/local/bin/yogabook-hid-bpf \
+        /usr/lib/systemd/system-sleep/yogabook-touchpad \
         /etc/modprobe.d/yogabook-audio.conf
   rm -rf /usr/local/lib/yogabook /var/lib/yogabook /run/yogabook
   rm -rf /sys/fs/bpf/yb9 2>/dev/null

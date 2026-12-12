@@ -5,6 +5,8 @@ cd "$(dirname "$0")"
 install -m 0755 yogabook-touchpad /usr/local/bin/yogabook-touchpad
 [[ -f /etc/yogabook-touchpad.conf ]] || install -m 0644 yogabook-touchpad.conf /etc/yogabook-touchpad.conf
 install -m 0644 yogabook-touchpad.service /etc/systemd/system/yogabook-touchpad.service
+# After hibernation the touch controller must be re-attached (sleep-hook).
+install -Dm 0755 sleep-hook /usr/lib/systemd/system-sleep/yogabook-touchpad
 modprobe uinput
 systemctl daemon-reload
 systemctl enable --now yogabook-touchpad.service

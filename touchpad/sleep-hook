@@ -1,0 +1,16 @@
+#!/bin/sh
+# systemd-sleep hook. After hibernation the touch controller (Ingenic MCU, USB
+# 17ef:6161) ignores the touchpad start-up sequence until it is re-enumerated, so the
+# virtual touchpad stays dead. Re-attach it; yogabook-touchpad picks up the new
+# nodes and the HID-BPF fixup reloads by itself. Plain suspend needs nothing.
+[ "$1" = post ] || exit 0
+case "$2:${SYSTEMD_SLEEP_ACTION:-}" in
+  hibernate:* | hybrid-sleep:* | suspend-then-hibernate:hibernate) ;;
+  *) exit 0 ;;
+esac
+for d in /sys/bus/usb/devices/*; do
+  [ "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" = 17ef:6161 ] || continue
+  echo 0 >"$d/authorized" && sleep 1 && echo 1 >"$d/authorized"
+  logger -t yogabook-touchpad "re-attached the touch controller after hibernation ($d)"
+done
+exit 0

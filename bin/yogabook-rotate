@@ -65,6 +65,8 @@ TOUCHPAD_CONF=/etc/yogabook-touchpad.conf
 # On-screen keyboard of the touchpad service: 0 = off, 1 = top, 2 = with the touchpad
 # under it (the whole bottom screen covered), 3 = bottom.
 OSK_STATE=/run/yogabook/osk
+VIRTUAL_TOUCHPAD=yoga-book-virtual-touchpad
+TOUCHPAD_DISABLED="$HOME/.local/state/omarchy/toggles/hypr/touchpad-disabled-name"
 TOUCHPAD_PARK="3000x0"   # away from eDP-1 (1440 wide): the pointer cannot get there
 
 # Touchpad area in logical pixels "x y w h k" (from the service's config);
@@ -131,8 +133,18 @@ apply() {
     bottom_monitor="hl.monitor({ output = \"eDP-2\", disabled = false, mode = \"$MODE\", position = \"$p2\", scale = $SCALE, transform = $t2, reserved_area = { bottom = $reserved } })"
   fi
 
+  # The virtual touchpad exists only in touchpad mode. When Omarchy enables it while
+  # it is gone (on-screen keyboard up), that fails and Hyprland keeps it disabled.
+  # So enable it here, unless it was turned off on purpose (omarchy-device-touchpad).
+  local touchpad_on=""
+  if (( kb == 1 )) || [[ $ds == 0osk ]]; then
+    [[ $(cat "$TOUCHPAD_DISABLED" 2>/dev/null) == "$VIRTUAL_TOUCHPAD" ]] ||
+      touchpad_on="hl.device({ name = \"$VIRTUAL_TOUCHPAD\", enabled = true })"
+  fi
+
   # One eval: both screens, pens and touchscreens at once.
   hyprctl eval "
+    $touchpad_on
     hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $t1 })
     $bottom_monitor
     hl.device({ name = \"$DEV-stylus-top\", output = \"eDP-1\", transform = $ti })
