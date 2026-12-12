@@ -23,7 +23,7 @@ fi
 
 # --- packages ----------------------------------------------------------------
 say "Packages"
-sudo pacman -S --needed --noconfirm python-evdev clang bpf socat jq iio-sensor-proxy innoextract
+sudo pacman -S --needed --noconfirm python-evdev clang bpf socat jq iio-sensor-proxy innoextract inotify-tools
 
 # --- on-screen keyboard layout (Lenovo's file: from Windows or Lenovo's installer)
 if [[ ! -f onscreen-kbd/US.bin && ! -f /usr/local/lib/yogabook/osk-US.bin ]]; then
@@ -65,5 +65,5 @@ takes effect after the next reboot.
   keyboard on the top of the bottom screen   -> virtual touchpad with haptic buttons
   keyboard off the screen                    -> eight fingers (both hands) on the bottom
                                                 screen open the on-screen keyboard
-  bar widget (keyboard icon)                 -> haptics strength, keyboard on/off/layout
+  bar panel (keyboard icon)                  -> bottom screen layout, haptics strength, rotation lock
 EOF

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "daan.yogabook-blackout",
-  "name": "Yoga Book 9i bottom screen",
-  "version": "1.0.0",
+  "name": "Yoga Book bottom screen",
+  "version": "2.0.0",
   "author": "daan",
-  "description": "Blacks out the part of the bottom screen under the keyboard (OLED pixels off) and draws the virtual touchpad's outline and buttons",
+  "description": "Lenovo Yoga Book 9i: draws the on-screen keyboard and touchpad on the bottom screen and blacks out the rest (OLED pixels off)",
   "kinds": [
     "service"
   ],

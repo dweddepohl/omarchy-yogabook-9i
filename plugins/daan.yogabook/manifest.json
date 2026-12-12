@@ -2,10 +2,20 @@
   "schemaVersion": 1,
   "id": "daan.yogabook",
   "name": "Yoga Book 9i",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "author": "daan",
-  "description": "Lenovo Yoga Book 9i: touchpad haptics and the haptic on-screen keyboard",
-  "kinds": ["bar-widget"],
-  "entryPoints": { "barWidget": "BarWidget.qml" },
-  "barWidget": { "displayName": "Yoga Book 9i", "description": "Touchpad haptics and the on-screen keyboard", "category": "System", "allowMultiple": false, "defaultSection": "right" }
+  "description": "Lenovo Yoga Book 9i: the bottom screen's keyboard and touchpad, touchpad haptics and rotation lock",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Yoga Book 9i",
+    "description": "Bottom-screen keyboard and touchpad, haptics and rotation lock",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
 }

@@ -27,7 +27,13 @@ worked out from USB captures; no firmware is changed.
 - **sticky modifiers**: tap Shift/Ctrl/Alt/Super for the next key, tap twice to lock,
   Shift twice for Caps Lock
 - three layouts: with a touchpad under the keys (like Windows), or the keyboard alone at
-  the top or the bottom of the screen; windows make room for it
+  the top or the bottom of the screen; windows make room for it, and the mouse pointer
+  skips the keys
+- or **the touchpad alone**: the rest of the bottom screen stays an ordinary screen for
+  windows, finger and pen. Buttons beside the touchpad add the keyboard or put the
+  touchpad away
+- the on-screen keyboard goes away while the laptop is turned (book mode, upside down)
+  and comes back when it is upright again
 - dims to faint outlines after 30 s (OLED burn-in); the touch that wakes it types nothing
 
 **Rotation**: both screens rotate together with the accelerometer (laptop, upside down,
@@ -41,8 +47,12 @@ fuller bass); it takes effect after a reboot. Want only this? Copy
 [`audio/yogabook-audio.conf`](audio/yogabook-audio.conf) to `/etc/modprobe.d/` and
 reboot.
 
-**Bar widget** (keyboard icon): haptics strength (off, light, medium, strong), on-screen
-keyboard on or off, and its layout.
+**Bar panel** (keyboard icon): what the bottom screen shows while the keyboard is off it
+(free, touchpad, keyboard, both), haptics strength (off, light, medium, strong) and the
+rotation lock. It works like Omarchy's own panels: keyboard navigation, the mouse wheel
+on the icon sets the haptics, right click turns the on-screen keyboard on or off, and
+`omarchy-shell daan.yogabook toggle` opens it from a key binding. The settings key of
+the on-screen keyboard opens it too.
 
 ## Requirements
 
@@ -67,7 +77,7 @@ git clone https://github.com/dweddepohl/omarchy-yogabook-9i ~/.local/share/omarc
 Then **log out and back in once** (libinput reads its quirks at login).
 
 The installer asks for sudo. It installs packages (`python-evdev clang bpf socat jq
-iio-sensor-proxy innoextract`), gets the layout file (see above), installs two system services and
+iio-sensor-proxy innoextract inotify-tools`), gets the layout file (see above), installs two system services and
 a udev rule, links the commands into `~/.local/bin` and the two shell plugins into
 `~/.config/omarchy/plugins`, puts the widget on the bar and adds
 `yogabook-rotate daemon` to `~/.config/hypr/autostart.lua`. Keep the clone: the links
@@ -86,8 +96,8 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 
 | What | How |
 |---|---|
-| Haptics strength | bar widget, or `yogabook-haptics 0-3` |
-| On-screen keyboard on/off, layout | bar widget, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom` |
+| Haptics strength | bar panel, or `yogabook-haptics 0-3` |
+| On-screen keyboard on/off, layout | bar panel, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom\|pad` (`pad` = the touchpad alone) |
 | Touchpad area, button strip height | `/etc/yogabook-touchpad.conf`, then `sudo systemctl restart yogabook-touchpad` |
 | Rotation | `yogabook-rotate status`, `yogabook-rotate lock on\|off\|toggle` |
 
@@ -98,8 +108,8 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | `yogabook-touchpad` | `touchpad/`, root service | Reads the bottom touchscreen (or the controller's touchpad report), creates the virtual touchpad with uinput, drives the controller over its serial port: touchpad and keyboard modes, haptics, keep-alive, re-init after suspend. In keyboard mode it passes the controller's keyboard through a virtual one (sticky modifiers) and tells the overlay which keys are touched. Runs without capabilities. |
 | `yb9-report80` | `haptics/hid-bpf/` | A HID-BPF fixup that declares the controller's undocumented touchpad report, so the kernel passes it on. Loaded at boot and whenever the device reappears. |
 | libinput quirks | `onscreen-kbd/` | With the keyboard off, the laptop is in tablet mode and libinput would switch off the controller's keyboard and the virtual touchpad. |
-| `daan.yogabook` | `plugins/`, bar widget | Settings popup, and draws the on-screen keyboard. |
-| `daan.yogabook-blackout` | `plugins/`, shell service | Blacks out the covered part of the bottom screen and draws the touchpad outline. |
+| `daan.yogabook` | `plugins/`, bar widget | The settings panel. |
+| `daan.yogabook-blackout` | `plugins/`, shell service | Draws the on-screen keyboard, the touchpad outline and its buttons on the bottom screen, and blacks out the rest of the covered part. |
 | `yogabook-rotate` | `bin/` | Rotation, keyboard dock positions, pen and touch mapping. |
 | speaker fix | `audio/`, `/etc/modprobe.d/` | The kernel picks the Realtek fixup for PCI SSID 17aa:3813, which belongs to a Legion 7i; `hda_model=alc287-yoga9-bass-spk-pin` gives the codec the speaker routing of its Yoga siblings instead. The proper fix is a codec-SSID quirk (17aa:390b) in the kernel. |
 

@@ -96,6 +96,8 @@ def find_source():
 class Bridge:
     """Forwards touches in the area from the grabbed touchscreen to uinput."""
 
+    GRAB = True     # take the touchscreen away from the compositor
+
     def __init__(self, src, conf):
         self.src = src
         ax = src.absinfo(e.ABS_MT_POSITION_X)
@@ -133,7 +135,8 @@ class Bridge:
         self.dirty = set()
         self.next_tid = 1
         self.out_used = {}
-        src.grab()
+        if self.GRAB:
+            src.grab()
 
     def fds(self):
         return [self.src.fd]
@@ -237,10 +240,11 @@ class Bridge:
         except OSError:
             pass
         self.ui.close()
-        try:
-            self.src.ungrab()
-        except OSError:
-            pass
+        if self.GRAB:
+            try:
+                self.src.ungrab()
+            except OSError:
+                pass
         self.src.close()
 
 
@@ -249,7 +253,7 @@ class Bridge:
 
 LEVEL_FILE = "/var/lib/yogabook/haptics-level"   # 0-3, user-writable; overrides HAPTICS
 OSK_FILE = "/var/lib/yogabook/osk-enabled"        # 1 = on-screen keyboard wanted (user-writable)
-OSK_MODE_FILE = "/var/lib/yogabook/osk-mode"      # touchpad | top | bottom (user-writable)
+OSK_MODE_FILE = "/var/lib/yogabook/osk-mode"      # touchpad | top | bottom | pad (user-writable)
 OSK_STATE = "/run/yogabook/osk"                   # what is up, for the overlay (see set_osk_state)
 OSK_KEYS = "/run/yogabook/osk-keys"               # touched / held keys and Caps Lock, for the overlay
 MCU_KEYBOARD_NAME = "INGENIC Gadget Serial and keyboard Keyboard"
@@ -349,7 +353,9 @@ class McuBridge(Bridge):
         self.level_mtime = level_mtime()
         with open(os.path.join(hidraw, "device", "report_descriptor"), "rb") as f:
             if REPORT80_SIG not in f.read():
-                self.ui.close(); src.ungrab()
+                self.ui.close()
+                if self.GRAB:
+                    src.ungrab()
                 raise RuntimeError("report 80 not declared (yb9-report80 HID-BPF fixup not loaded)")
         self.hid = os.open("/dev/" + os.path.basename(hidraw), os.O_RDONLY | os.O_NONBLOCK)
         self.tty = os.open("/dev/" + os.path.basename(tty), os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -368,8 +374,15 @@ class McuBridge(Bridge):
         by0 = max(fy0, fy1 - px(conf["BUTTON_HEIGHT"], 1))
         xm = (fx0 + fx1) // 2
         self.btn_y0 = by0
-        self.rects = oskp(bytes([0x31]) + px_rect(fx0, fy0, fx1, fy1) + px_rect(fx0, by0, xm - 1, fy1)
-                          + px_rect(xm, by0, fx1, fy1) + px_rect(0, 0, 0, 0) + b"\x04" + px_rect(0, 0, 0, 0))
+        # 0x31 as Lenovo's YB9.TouchPad sends it: frame, left and right button, noteRect,
+        # a flag byte, noteToolRect and, only when one is set, touchableRect1 and 2. The
+        # last four stay ordinary touchscreen (finger and pen) next to the touchpad.
+        note, tool, t1, t2 = self.passthrough(fx0, fy0, fx1, fy1)
+        rects = (bytes([0x31]) + px_rect(fx0, fy0, fx1, fy1) + px_rect(fx0, by0, xm - 1, fy1)
+                 + px_rect(xm, by0, fx1, fy1) + note + b"\x04" + tool)
+        if any(t1 + t2):
+            rects += t1 + t2
+        self.rects = oskp(rects)
         self.active = {}          # contact id -> output slot
         self.ignored = set()      # contact ids that landed on a click button
         self.pos = {}             # output slot -> (x, y) in area units
@@ -378,6 +391,12 @@ class McuBridge(Bridge):
         self.clock_gap = self.suspend_gap()
         self.start_mode()
         log(f"haptic touchpad: intensity {self.level}, frame {fx0},{fy0}-{fx1},{fy1} px, buttons from y {by0}")
+
+    def passthrough(self, fx0, fy0, fx1, fy1):
+        """noteRect, noteToolRect, touchableRect1, touchableRect2: none, the keyboard
+        covers the rest of the screen."""
+        z = px_rect(0, 0, 0, 0)
+        return z, z, z, z
 
     @staticmethod
     def suspend_gap():
@@ -548,8 +567,6 @@ def make_bridge(src, conf):
 # types through the controller's HID keyboard (see onscreen-kbd/).
 
 def osk_wanted():
-    if not os.path.exists(OSK_BLOB):        # no layout for the controller: nothing to show
-        return False
     try:
         with open(OSK_FILE) as f:
             return f.read().strip() == "1"
@@ -563,7 +580,7 @@ def osk_mode():
             mode = f.read().strip()
     except OSError:
         mode = ""
-    return mode if mode in ("touchpad", "top", "bottom") else "touchpad"
+    return mode if mode in ("touchpad", "top", "bottom", "pad") else "touchpad"
 
 
 def keyboard_region(y0):
@@ -572,9 +589,14 @@ def keyboard_region(y0):
     return oskp(bytes([0x4a, 0]) + b"".join(v.to_bytes(2, "little") for v in vals))
 
 
+HOLD_OSK_STATE = False     # switching between two on-screen layouts: skip the "off" in between
+
+
 def set_osk_state(on):
     """0 = off, 1 = keyboard at the top, 2 = keyboard with the haptic touchpad under it,
-    3 = keyboard at the bottom (the end nearest the user)."""
+    3 = keyboard at the bottom (the end nearest the user), 4 = the touchpad alone."""
+    if not on and HOLD_OSK_STATE:
+        return          # the next layout writes its own state: no flicker of "nothing"
     try:
         os.makedirs(os.path.dirname(OSK_STATE), exist_ok=True)
         with open(OSK_STATE + ".tmp", "w") as f:
@@ -637,6 +659,8 @@ class KeyFeedback:
         self.swallow_until = 0.0
         self.swallowed = set()
         self.settings = 0          # bumped when the settings key is tapped
+        self.hide = 0              # bumped when the "keyboard away" button is tapped
+        self.hide_at = 0.0
         self.dev = self.ui = None
         self.written = None
         for d in glob.glob("/sys/class/input/input*"):
@@ -776,6 +800,14 @@ class KeyFeedback:
             self.settings += 1
             self.write()
 
+    def hide_tap(self):
+        """The button beside the touchpad (the overlay draws it): keyboard away."""
+        now = time.monotonic()
+        if now - self.hide_at > 0.5:
+            self.hide_at = now
+            self.hide += 1
+            self.write()
+
     def activity(self):
         """The touchpad is in use: keeps the keyboard awake, or wakes it."""
         self.wake()
@@ -794,7 +826,8 @@ class KeyFeedback:
                 "held": [] if off else sorted(key_name(c) for c in self.down),
                 "latched": [] if off else sorted(key_name(m) for m, st in self.sticky.items() if st == "latched"),
                 "locked": [] if off else sorted(key_name(m) for m, st in self.sticky.items() if st == "locked"),
-                "caps": self.caps, "idle": self.idle and not off, "settings": self.settings}
+                "caps": self.caps, "idle": self.idle and not off, "settings": self.settings,
+                "hide": self.hide}
         if data == self.written:
             return
         self.written = data
@@ -974,6 +1007,9 @@ class OskBridge(OskSerial):
 # (bottom-panel pixels, from the Windows capture).
 OSK_PAD = {"LEFT": 893 / 2880, "RIGHT": 1987 / 2880, "TOP": 1100 / 1800, "BOTTOM": 1.0,
            "BUTTON_HEIGHT": 127 / 1800}
+# "Keyboard away" button beside the touchpad's top right corner (the overlay draws it
+# at 2019,1100 120x120 px): a pass-through rect, so a tap there arrives as a touch.
+OSK_PAD_KEY = (2007, 1100, 2151, 1232)
 
 
 class OskTouchpad(OskSerial, McuBridge):
@@ -989,6 +1025,10 @@ class OskTouchpad(OskSerial, McuBridge):
 
     firmware = OskBridge.firmware
     upload_layout = OskBridge.upload_layout
+
+    def passthrough(self, fx0, fy0, fx1, fy1):
+        z = px_rect(0, 0, 0, 0)
+        return px_rect(*OSK_PAD_KEY), z, z, z
 
     def start_mode(self):
         mcu_prepare(self, keyboard=True)
@@ -1007,6 +1047,11 @@ class OskTouchpad(OskSerial, McuBridge):
             except BlockingIOError:
                 pass
             self.serial_frames()
+        elif fd == self.src.fd:
+            # Everything but the button's rect is muted, so a new contact is a tap on it.
+            for ev in self.src.read():
+                if ev.type == e.EV_ABS and ev.code == e.ABS_MT_TRACKING_ID and ev.value >= 0:
+                    self.feedback.hide_tap()
         else:
             super().ready(fd)
             self.feedback.activity()
@@ -1023,6 +1068,41 @@ class OskTouchpad(OskSerial, McuBridge):
     def close(self):
         self.flush_seen(force=True)
         self.feedback.close()
+        set_osk_state(0)
+        super().close()
+
+
+class PadAlone(McuBridge):
+    """The haptic touchpad on its own, keyboard off the screen: the rest of the bottom
+    screen stays an ordinary touchscreen for finger and pen. The touchscreen is not
+    grabbed; the MCU itself keeps touches inside the frame away from it."""
+
+    GRAB = False
+
+    def __init__(self, src, conf, hidraw, tty):
+        super().__init__(src, dict(conf, HAPTICS=int(conf["HAPTICS"]) or 3), hidraw, tty)
+        set_osk_state(4)
+        log("touchpad alone on")
+
+    def passthrough(self, fx0, fy0, fx1, fy1):
+        # Must not overlap the frame: an overlapping rect wins and kills the touchpad.
+        # The big area goes in noteRect (finger and pen verified there).
+        w, h = PANEL_PX[0] - 1, PANEL_PX[1] - 1
+        z = px_rect(0, 0, 0, 0)
+        above = px_rect(0, 0, w, fy0 - 1) if fy0 > 0 else z
+        left = px_rect(0, fy0, fx0 - 1, h) if fx0 > 0 else z
+        right = px_rect(fx1 + 1, fy0, w, h) if fx1 < w else z
+        below = px_rect(fx0, fy1 + 1, fx1, h) if fy1 < h else z
+        return above, left, right, below
+
+    def start_mode(self):
+        mcu_prepare(self, keyboard=False)
+        # The MCU keeps the keyboard region of the last keyboard session and would type
+        # that layout's keys in the pass-through rects: move the region off the panel.
+        self.write(keyboard_region(PANEL_PX[1]), 0.01)
+        super().start_mode()
+
+    def close(self):
         set_osk_state(0)
         super().close()
 
@@ -1091,6 +1171,19 @@ class OpenGesture:
 
 
 def make_osk(conf, mode):
+    if mode == "pad":
+        src = find_source()
+        if src is None:
+            raise OSError("bottom touchscreen not found")
+        hidraw, tty = find_mcu_nodes(src)
+        if not (hidraw and tty):
+            src.close()
+            raise OSError("controller nodes not found")
+        try:
+            return PadAlone(src, conf, hidraw, tty)
+        except (OSError, RuntimeError, termios.error):
+            src.close()
+            raise
     if mode != "touchpad":
         return OskBridge(conf, bottom=mode == "bottom")
     src = find_source()
@@ -1126,8 +1219,15 @@ def main():
             mcu_forget()
         pos = kb_position()
         want = "touchpad" if pos == 1 else "osk:" + osk_mode() if pos == 0 and osk_wanted() else None
+        if want and want != "touchpad" and want != "osk:pad" and not os.path.exists(OSK_BLOB):
+            want = None                 # no layout for the controller: no keyboard to show
         if bridge is not None and want != mode:
-            bridge.close()
+            global HOLD_OSK_STATE
+            HOLD_OSK_STATE = bool(want and want.startswith("osk:") and mode.startswith("osk:"))
+            try:
+                bridge.close()
+            finally:
+                HOLD_OSK_STATE = False
             bridge = None
             log(f"{mode} off")
             mode = None
@@ -1151,6 +1251,7 @@ def main():
                 mode = want
             except (OSError, RuntimeError, termios.error) as err:
                 log(f"on-screen keyboard: {err}")
+                set_osk_state(0)        # nothing came up (the "off" may have been skipped)
                 time.sleep(2)
                 continue
 

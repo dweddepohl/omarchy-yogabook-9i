@@ -1,11 +1,14 @@
 #!/bin/bash
 # On-screen keyboard on the bottom screen (only while the physical keyboard is off it).
 #   yogabook-osk [on|off|toggle]   no argument: print the current switch (on/off)
-#   yogabook-osk mode [touchpad|top|bottom]   keyboard with the touchpad under it,
-#                                             or the keyboard alone at the top or bottom
+#   yogabook-osk mode [touchpad|top|bottom|pad]   keyboard with the touchpad under it,
+#                                                 the keyboard alone at the top or bottom,
+#                                                 or the touchpad alone (pad)
 f=/var/lib/yogabook/osk-enabled
 m=/var/lib/yogabook/osk-mode
 cur=$(cat "$f" 2>/dev/null || echo 0)
+# Switching it yourself wins: do not restore it after a rotation (yogabook-rotate).
+[[ ${1:-} =~ ^(on|off|toggle)$ ]] && rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/yogabook/osk-suspended"
 case ${1:-} in
   "") [[ $cur == 1 ]] && echo on || echo off ;;
   on) echo 1 > "$f" ;;
@@ -13,8 +16,8 @@ case ${1:-} in
   mode)
     case ${2:-} in
       "") cat "$m" 2>/dev/null || echo touchpad ;;
-      touchpad|top|bottom) echo "$2" > "$m" ;;
-      *) echo "usage: yogabook-osk mode [touchpad|top|bottom]" >&2; exit 2 ;;
+      touchpad|top|bottom|pad) echo "$2" > "$m" ;;
+      *) echo "usage: yogabook-osk mode [touchpad|top|bottom|pad]" >&2; exit 2 ;;
     esac ;;
   toggle) [[ $cur == 1 ]] && echo 0 > "$f" || echo 1 > "$f" ;;
   *) echo "usage: yogabook-osk [on|off|toggle|mode ...]" >&2; exit 2 ;;
