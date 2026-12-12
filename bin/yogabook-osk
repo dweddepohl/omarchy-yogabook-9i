@@ -4,12 +4,54 @@
 #   yogabook-osk mode [touchpad|top|bottom|pad]   keyboard with the touchpad under it,
 #                                                 the keyboard alone at the top or bottom,
 #                                                 or the touchpad alone (pad)
+#   yogabook-osk touch | keys      Super+Shift+Alt+T / +K: add or remove the touchpad
+#                                  or the keyboard; both is the full layout
+#                                  (touchpad), the keyboard alone goes where it was
+#                                  last put (top/bottom), the touchpad alone is pad
 f=/var/lib/yogabook/osk-enabled
 m=/var/lib/yogabook/osk-mode
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/yogabook"
+kbpos_file="$state_dir/osk-keys-position"   # top | bottom: where the keyboard alone goes
 cur=$(cat "$f" 2>/dev/null || echo 0)
 # Switching it yourself wins: do not restore it after a rotation (yogabook-rotate).
-[[ ${1:-} =~ ^(on|off|toggle)$ ]] && rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/yogabook/osk-suspended"
+[[ ${1:-} =~ ^(on|off|toggle|touch|keys)$ ]] && rm -f "$state_dir/osk-suspended"
+
+# What is on now: touchpad (t) and/or keyboard (k), from the switch and the mode.
+parts() {
+  local mode; mode=$(cat "$m" 2>/dev/null || echo touchpad)
+  [[ $cur == 1 ]] || { echo ""; return; }
+  case $mode in
+    touchpad) echo tk ;;
+    pad) echo t ;;
+    top|bottom) echo k ;;
+    *) echo tk ;;
+  esac
+}
+
+# Put up this combination of touchpad and keyboard.
+apply_parts() {
+  local want=$1 pos
+  pos=$(cat "$kbpos_file" 2>/dev/null); [[ $pos == bottom ]] || pos=top
+  case $want in
+    "") echo 0 > "$f"; return ;;
+    t) echo pad > "$m" ;;
+    k) echo "$pos" > "$m" ;;
+    tk) echo touchpad > "$m" ;;
+  esac
+  echo 1 > "$f"
+}
+
+# Remember a position chosen for the keyboard alone.
+if [[ ${1:-} == mode && ${2:-} =~ ^(top|bottom)$ ]]; then
+  mkdir -p "$state_dir" && echo "$2" > "$kbpos_file"
+fi
+
 case ${1:-} in
+  touch|keys)
+    p=$(parts)
+    t=${p//[^t]/}; k=${p//[^k]/}
+    if [[ $1 == touch ]]; then [[ -n $t ]] && t="" || t=t; else [[ -n $k ]] && k="" || k=k; fi
+    apply_parts "$t$k" ;;
   "") [[ $cur == 1 ]] && echo on || echo off ;;
   on) echo 1 > "$f" ;;
   off) echo 0 > "$f" ;;

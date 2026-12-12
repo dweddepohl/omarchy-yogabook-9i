@@ -84,11 +84,17 @@ a udev rule, links the commands into `~/.local/bin` and the two shell plugins in
 point into it, so `git pull` updates the scripts and plugins (run `install.sh` again
 after an update of the service).
 
-Rotation lock on a key, in `~/.config/hypr/bindings.lua`:
+Rotation lock, the touchpad and the on-screen keyboard on keys, in `~/.config/hypr/bindings.lua`
+(none of these clash with Omarchy's own bindings):
 
 ```lua
 o.bind("SUPER + SHIFT + ALT + R", "Toggle rotation lock", "yogabook-rotate lock toggle")
+o.bind("SUPER + SHIFT + ALT + T", "Toggle virtual touchpad", "yogabook-osk touch")
+o.bind("SUPER + SHIFT + ALT + K", "Toggle on-screen keyboard", "yogabook-osk keys")
 ```
+
+T and K each add or remove their part on the bottom screen: both together is the full
+keyboard-with-touchpad layout, K alone puts the keyboard where it was last put (top or bottom).
 
 Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 
@@ -97,7 +103,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | What | How |
 |---|---|
 | Haptics strength | bar panel, or `yogabook-haptics 0-3` |
-| On-screen keyboard on/off, layout | bar panel, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom\|pad` (`pad` = the touchpad alone) |
+| On-screen keyboard on/off, layout | bar panel, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom\|pad` (`pad` = the touchpad alone), `yogabook-osk touch\|keys` |
 | Touchpad area, button strip height | `/etc/yogabook-touchpad.conf`, then `sudo systemctl restart yogabook-touchpad` |
 | Rotation | `yogabook-rotate status`, `yogabook-rotate lock on\|off\|toggle` |
 

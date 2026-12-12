@@ -84,16 +84,50 @@ touchpad_rect() {
 }
 
 # Move windows on the bottom screen to the top screen's active workspace.
+# Each window moved is remembered (workspace, and position and size for floating
+# windows), so restore_moved_windows can put it back once the screen is free.
+MOVED_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-moved-windows"   # addr from to floating x y w h
 move_windows_off_bottom() {
-  local mon ws cmds=""
+  local mon ws cmds="" addr from fl x y w h
   mon=$(hyprctl monitors -j | jq -r '.[] | select(.name=="eDP-2") | .id')
   ws=$(hyprctl monitors -j | jq -r '.[] | select(.name=="eDP-1") | .activeWorkspace.id')
   [[ $mon =~ ^[0-9]+$ && $ws =~ ^-?[0-9]+$ ]] || return 0
-  while read -r addr; do
-    [[ $addr =~ ^0x[0-9a-f]+$ ]] || continue
+  while read -r addr from fl x y w h; do
+    [[ $addr =~ ^0x[0-9a-f]+$ && $from =~ ^[0-9]+$ ]] || continue
+    # Moved before (and not back yet): the first origin counts.
+    grep -q "^$addr " "$MOVED_FILE" 2>/dev/null || echo "$addr $from $ws $fl $x $y $w $h" >>"$MOVED_FILE"
     cmds+="hl.dispatch(hl.dsp.window.move({ workspace = \"$ws\", follow = false, window = \"address:$addr\" }))
 "
-  done < <(hyprctl clients -j | jq -r --argjson m "$mon" '.[] | select(.monitor == $m) | .address')
+  done < <(hyprctl clients -j | jq -r --argjson m "$mon" \
+    '.[] | select(.monitor == $m and .workspace.id > 0) | "\(.address) \(.workspace.id) \(.floating) \(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"')
+  [[ -n $cmds ]] && hyprctl eval "$cmds" >/dev/null
+}
+
+# The bottom screen is free again: move the windows move_windows_off_bottom moved
+# back to their own workspace on eDP-2. A window closed meanwhile, or one you put
+# somewhere else yourself, stays where it is.
+restore_moved_windows() {
+  [[ -s $MOVED_FILE ]] || { rm -f "$MOVED_FILE"; return 0; }
+  local cmds="" addr from to fl x y w h now wsdone=" "
+  local clients; clients=$(hyprctl clients -j)
+  while read -r addr from to fl x y w h; do
+    [[ $addr =~ ^0x[0-9a-f]+$ && $from =~ ^[0-9]+$ && $to =~ ^-?[0-9]+$ ]] || continue
+    now=$(jq -r --arg a "$addr" '.[] | select(.address == $a) | .workspace.id' <<<"$clients")
+    [[ $now == "$to" ]] || continue
+    if [[ $wsdone != *" $from "* ]]; then
+      cmds+="hl.dispatch(hl.dsp.workspace.move({ workspace = \"$from\", monitor = \"eDP-2\" }))
+"
+      wsdone+="$from "
+    fi
+    cmds+="hl.dispatch(hl.dsp.window.move({ workspace = \"$from\", follow = false, window = \"address:$addr\" }))
+"
+    if [[ $fl == true && $x =~ ^-?[0-9]+$ && $y =~ ^-?[0-9]+$ && $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]]; then
+      cmds+="hl.dispatch(hl.dsp.window.move({ x = $x, y = $y, window = \"address:$addr\" }))
+hl.dispatch(hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$addr\" }))
+"
+    fi
+  done <"$MOVED_FILE"
+  rm -f "$MOVED_FILE"
   [[ -n $cmds ]] && hyprctl eval "$cmds" >/dev/null
 }
 
@@ -208,6 +242,8 @@ apply() {
     hl.device({ name = \"$DEV-stylus-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
     hl.device({ name = \"$DEV-touchscreen-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
   " >/dev/null
+  # Screen free again (no longer parked): the moved windows go back.
+  [[ $bottom_monitor != *"$TOUCHPAD_PARK"* ]] && restore_moved_windows
   # If the pointer was on the bottom screen it is now stuck on the parked screen:
   # back to the top one.
   if [[ $bottom_monitor == *"$TOUCHPAD_PARK"* ]] &&
