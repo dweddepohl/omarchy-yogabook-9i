@@ -31,7 +31,10 @@ worked out from USB captures; no firmware is changed.
   skips the keys
 - or **the touchpad alone**: the rest of the bottom screen stays an ordinary screen for
   windows, finger and pen. Buttons beside the touchpad add the keyboard or put the
-  touchpad away
+  touchpad away. In the middle windows stay above it; in a bottom corner (handy for a
+  thumb with the laptop upright) or dragged anywhere with its drag button it lies
+  see-through over the windows, and the pointer clicks straight through it. One button
+  folds it away to a small tab on the screen edge that brings it back
 - the on-screen keyboard goes away while the laptop is turned (book mode, upside down)
   and comes back when it is upright again
 - dims to faint outlines after 30 s (OLED burn-in); the touch that wakes it types nothing
@@ -103,7 +106,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | What | How |
 |---|---|
 | Haptics strength | bar panel, or `yogabook-haptics 0-3` |
-| On-screen keyboard on/off, layout | bar panel, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom\|pad` (`pad` = the touchpad alone), `yogabook-osk touch\|keys` |
+| On-screen keyboard on/off, layout | bar panel, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom\|pad\|pad-left\|pad-right` (`pad` = the touchpad alone; `pad@x,y` = dragged there), `yogabook-osk collapse`, `yogabook-osk touch\|keys` |
 | Touchpad area, button strip height | `/etc/yogabook-touchpad.conf`, then `sudo systemctl restart yogabook-touchpad` |
 | Rotation | `yogabook-rotate status`, `yogabook-rotate lock on\|off\|toggle` |
 

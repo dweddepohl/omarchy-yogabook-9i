@@ -33,10 +33,13 @@ Panel {
   property bool rotationLocked: false
   property int level: 3
   property bool oskWanted: false
-  property string oskMode: "touchpad"   // touchpad | top | bottom | pad (the user's choice)
+  property string oskMode: "touchpad"   // touchpad | top | bottom | pad[-left|-right] (the user's choice)
   property string kbPos: "bottom"       // where the keyboard alone sits: top | bottom
+  property string padPos: "pad"         // where the touchpad alone sits: pad-left | pad | pad-right
   readonly property string layout: Model.layoutOf(oskWanted, oskMode)
-  readonly property bool hasPosition: layout === "keyboard"
+  readonly property var positionChoices: Model.positionsFor(layout)
+  readonly property bool hasPosition: positionChoices.length > 0
+  readonly property string currentPosition: layout === "pad" ? padPos : kbPos
 
   // Cursor shared by keyboard and mouse: a row, and a choice within it.
   property bool cursorActive: false
@@ -59,14 +62,15 @@ Panel {
       root.bar.run(root.osk("off"))
       return
     }
-    var mode = Model.modeFor(name, root.kbPos)
+    var mode = Model.modeFor(name, root.kbPos, root.padPos)
     root.oskMode = mode
     root.oskWanted = true
     root.bar.run(root.osk("mode " + mode) + " && " + root.osk("on"))   // one command: mode before on
   }
 
   function setPosition(position) {
-    root.kbPos = position
+    if (Model.isPad(position)) root.padPos = position
+    else root.kbPos = position
     root.oskMode = position
     root.bar.run(root.osk("mode " + position))
   }
@@ -84,12 +88,12 @@ Panel {
 
   function currentIndex(row) {
     if (row === "layout") return Math.max(0, Model.layouts.indexOf(root.layout))
-    if (row === "position") return Math.max(0, Model.positions.indexOf(root.kbPos))
+    if (row === "position") return Math.max(0, root.positionChoices.indexOf(root.currentPosition))
     return 0
   }
 
   function moveCursor(dx, dy) {
-    var next = Model.moveFocus(root.focusRow, root.focusIndex, dx, dy, root.hasPosition)
+    var next = Model.moveFocus(root.focusRow, root.focusIndex, dx, dy, root.hasPosition, root.positionChoices.length)
     if (next.nudge !== 0) { root.setLevel(root.level + next.nudge); return }
     root.focusRow = next.row
     root.focusIndex = next.index < 0 ? root.currentIndex(next.row) : next.index
@@ -97,7 +101,7 @@ Panel {
 
   function activateCursor() {
     if (root.focusRow === "layout") root.setLayout(Model.layouts[root.focusIndex])
-    else if (root.focusRow === "position") root.setPosition(Model.positions[root.focusIndex])
+    else if (root.focusRow === "position") root.setPosition(root.positionChoices[root.focusIndex])
     else if (root.focusRow === "rotation") root.setRotationLocked(!root.rotationLocked)
   }
 
@@ -156,6 +160,7 @@ Panel {
     onLoaded: {
       root.oskMode = Model.cleanMode(text())
       if (root.oskMode === "top" || root.oskMode === "bottom") root.kbPos = root.oskMode
+      if (Model.isPad(root.oskMode)) root.padPos = root.oskMode
     }
     onLoadFailed: root.oskMode = "touchpad"
   }
@@ -256,7 +261,8 @@ Panel {
             }
           }
 
-          // Top or bottom, for the keyboard alone. Slides open instead of snapping.
+          // Top or bottom for the keyboard alone; left, middle or right for the
+          // touchpad alone. Slides open instead of snapping.
           Item {
             width: parent.width
             clip: height < positionRow.implicitHeight
@@ -275,10 +281,11 @@ Panel {
               id: positionRow
               width: parent.width
               spacing: Style.space(6)
-              readonly property real cellWidth: (width - spacing) / 2
+              readonly property int count: Math.max(1, root.positionChoices.length)
+              readonly property real cellWidth: (width - spacing * (count - 1)) / count
 
               Repeater {
-                model: Model.positions
+                model: root.positionChoices
                 Button {
                   required property string modelData
                   required property int index
@@ -290,7 +297,7 @@ Panel {
                   horizontalPadding: Style.spacing.sm
                   verticalPadding: Style.spacing.controlPaddingY
                   bordered: true
-                  active: root.kbPos === modelData
+                  active: root.currentPosition === modelData
                   hasCursor: root.cursorActive && root.focusRow === "position" && root.focusIndex === index
                   onClicked: root.setPosition(modelData)
                   onHovered: function(h) { if (h) root.pointAt("position", index) }

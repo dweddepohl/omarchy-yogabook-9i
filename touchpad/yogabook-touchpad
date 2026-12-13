@@ -26,6 +26,7 @@ does not answer, the plain touchscreen path is used.
 import glob
 import json
 import os
+import re
 import select
 import signal
 import sys
@@ -253,7 +254,14 @@ class Bridge:
 
 LEVEL_FILE = "/var/lib/yogabook/haptics-level"   # 0-3, user-writable; overrides HAPTICS
 OSK_FILE = "/var/lib/yogabook/osk-enabled"        # 1 = on-screen keyboard wanted (user-writable)
-OSK_MODE_FILE = "/var/lib/yogabook/osk-mode"      # touchpad | top | bottom | pad (user-writable)
+OSK_MODE_FILE = "/var/lib/yogabook/osk-mode"      # touchpad | top | bottom | pad[-left|-right|@x,y] (user-writable)
+# The plugin holds the free touchpad while it is being dragged: no frame on the panel
+# (no haptics, no touchpad under the moving finger); the overlay stays. Dropped when
+# it reads 0 again, or after PAD_HOLD_MAX seconds should it be left at 1. (Not under
+# /run/user: ProtectHome hides that from the service.)
+PAD_HOLD = "/var/lib/yogabook/pad-hold"         # 1 = held (user-writable)
+PAD_HOLD_MAX = 30
+PAD_AT = re.compile(r"pad@(0(?:\.\d+)?|1(?:\.0+)?),(0(?:\.\d+)?|1(?:\.0+)?)")   # dragged: top left as fractions
 OSK_STATE = "/run/yogabook/osk"                   # what is up, for the overlay (see set_osk_state)
 OSK_KEYS = "/run/yogabook/osk-keys"               # touched / held keys and Caps Lock, for the overlay
 MCU_KEYBOARD_NAME = "INGENIC Gadget Serial and keyboard Keyboard"
@@ -574,13 +582,23 @@ def osk_wanted():
         return False
 
 
+def pad_held():
+    try:
+        with open(PAD_HOLD) as f:
+            return f.read().strip() == "1" and time.time() - os.fstat(f.fileno()).st_mtime < PAD_HOLD_MAX
+    except OSError:
+        return False
+
+
 def osk_mode():
     try:
         with open(OSK_MODE_FILE) as f:
             mode = f.read().strip()
     except OSError:
         mode = ""
-    return mode if mode in ("touchpad", "top", "bottom", "pad") else "touchpad"
+    if mode in ("touchpad", "top", "bottom", "pad", "pad-left", "pad-right") or PAD_AT.fullmatch(mode):
+        return mode
+    return "touchpad"
 
 
 def keyboard_region(y0):
@@ -1079,10 +1097,24 @@ class PadAlone(McuBridge):
 
     GRAB = False
 
-    def __init__(self, src, conf, hidraw, tty):
-        super().__init__(src, dict(conf, HAPTICS=int(conf["HAPTICS"]) or 3), hidraw, tty)
+    def __init__(self, src, conf, hidraw, tty, side="center"):
+        # Left or right: the same size, against that edge of the panel (a thumb pad
+        # when the laptop is held upright); windows run on under it.
+        conf = dict(conf, HAPTICS=int(conf["HAPTICS"]) or 3)
+        width = conf["RIGHT"] - conf["LEFT"]
+        height = conf["BOTTOM"] - conf["TOP"]
+        at = PAD_AT.fullmatch("pad" + side)
+        if at:      # dragged there: "@x,y", the top left corner, kept on the panel
+            x = min(max(float(at[1]), 0.0), 1.0 - width)
+            y = min(max(float(at[2]), 0.0), 1.0 - height)
+            conf.update(LEFT=x, RIGHT=x + width, TOP=y, BOTTOM=y + height)
+        elif side == "left":
+            conf.update(LEFT=0.0, RIGHT=width)
+        elif side == "right":
+            conf.update(LEFT=1.0 - width, RIGHT=1.0)
+        super().__init__(src, conf, hidraw, tty)
         set_osk_state(4)
-        log("touchpad alone on")
+        log(f"touchpad alone on ({side})")
 
     def passthrough(self, fx0, fy0, fx1, fy1):
         # Must not overlap the frame: an overlapping rect wins and kills the touchpad.
@@ -1171,7 +1203,7 @@ class OpenGesture:
 
 
 def make_osk(conf, mode):
-    if mode == "pad":
+    if mode.startswith("pad"):
         src = find_source()
         if src is None:
             raise OSError("bottom touchscreen not found")
@@ -1180,7 +1212,8 @@ def make_osk(conf, mode):
             src.close()
             raise OSError("controller nodes not found")
         try:
-            return PadAlone(src, conf, hidraw, tty)
+            side = mode[3:] if mode.startswith("pad@") else mode[4:] or "center"
+            return PadAlone(src, conf, hidraw, tty, side=side)
         except (OSError, RuntimeError, termios.error):
             src.close()
             raise
@@ -1219,17 +1252,20 @@ def main():
             mcu_forget()
         pos = kb_position()
         want = "touchpad" if pos == 1 else "osk:" + osk_mode() if pos == 0 and osk_wanted() else None
-        if want and want != "touchpad" and want != "osk:pad" and not os.path.exists(OSK_BLOB):
+        if want and want != "touchpad" and not want.startswith("osk:pad") and not os.path.exists(OSK_BLOB):
             want = None                 # no layout for the controller: no keyboard to show
+        held = bool(want and want.startswith("osk:pad") and pad_held())
+        if held:
+            want = None                 # being dragged: off, but the overlay keeps drawing it
         if bridge is not None and want != mode:
             global HOLD_OSK_STATE
-            HOLD_OSK_STATE = bool(want and want.startswith("osk:") and mode.startswith("osk:"))
+            HOLD_OSK_STATE = held or bool(want and want.startswith("osk:") and mode.startswith("osk:"))
             try:
                 bridge.close()
             finally:
                 HOLD_OSK_STATE = False
             bridge = None
-            log(f"{mode} off")
+            log(f"{mode} off" + (" (held for a drag)" if held else ""))
             mode = None
         if bridge is None and want == "touchpad":
             src = find_source()

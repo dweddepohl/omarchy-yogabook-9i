@@ -23,6 +23,14 @@ import qs.Commons as Commons
 //                            from y down on the Bottom layer (windows stay above it,
 //                            yogabook-rotate reserves the area) with the same outline
 //                            and two buttons beside it: keyboard on, touchpad off
+//   corner <left|right> <x> <y> <w> <h> [k]
+//                            the touchpad alone over the windows (nothing reserved): in
+//                            a bottom corner or where it was dragged; left/right is the
+//                            screen half it sits in. Buttons by it: fold away to a tab,
+//                            drag, the other corner, keyboard on, touchpad off
+//   tab <left|right> <x> <y> <w> <h> [k]
+//                            that touchpad folded away: a small tab on that edge, level
+//                            with it, that brings it back
 // A bare number is read as "strip <n>". Clicks pass through, except on those buttons.
 Item {
   id: root
@@ -35,6 +43,42 @@ Item {
   property int strip: 0
   property rect pad: Qt.rect(0, 0, 0, 0)
   property int buttons: 0
+  property string side: "right"     // corner and tab: the screen half the pad sits in
+  // Dragging the free touchpad: offset from where the service has it, until it moves.
+  property real dragX: 0
+  property real dragY: 0
+  property bool dragging: false
+  onPadChanged: if (!dragging) { dragX = 0; dragY = 0 }
+
+  // While a finger drags the pad the service switches it off (no haptics or touchpad
+  // under the moving finger); the drawing stays. The hold file says so (1 = held).
+  readonly property string padHold: "/var/lib/yogabook/pad-hold"
+  function holdPad() { Quickshell.execDetached(["sh", "-c", "echo 1 > \"$1\"", "sh", root.padHold]) }
+  // Store the new place first, then drop the hold: the touchpad comes back there.
+  function releasePad(mode) {
+    var cmd = "echo 0 > \"$1\""
+    if (mode) cmd = "\"$2\" mode \"$3\"; " + cmd
+    Quickshell.execDetached(["sh", "-c", cmd, "sh", root.padHold,
+                             Quickshell.env("HOME") + "/.local/bin/yogabook-osk", mode || ""])
+  }
+
+  // Let go after a drag: snap to a screen edge within reach, and tell the service.
+  // Against the bottom edge and a side it is a plain corner (pad-left/-right).
+  function placePad(w, h) {
+    var snap = 32
+    var x = root.pad.x + root.dragX, y = root.pad.y + root.dragY
+    var maxX = w - root.pad.width, maxY = h - root.pad.height
+    if (Math.abs(root.dragX) < 8 && Math.abs(root.dragY) < 8) { root.dragX = 0; root.dragY = 0; root.releasePad(""); return }
+    if (x < snap) x = 0
+    if (x > maxX - snap) x = maxX
+    if (y < snap) y = 0
+    if (y > maxY - snap) y = maxY
+    root.dragX = x - root.pad.x; root.dragY = y - root.pad.y
+    var mode = y === maxY && x === 0 ? "pad-left"
+             : y === maxY && x === maxX ? "pad-right"
+             : "pad@" + (x / w).toFixed(4) + "," + (y / h).toFixed(4)
+    root.releasePad(mode)
+  }
 
   function clampInt(v, lo, hi) {
     var n = parseInt(v, 10)
@@ -47,6 +91,15 @@ Item {
     if (parts[0] === "strip" && parts.length === 2) {
       var h = clampInt(parts[1], 0, 2000)
       if (h > 0) { root.strip = h; root.mode = "strip"; return }
+    } else if ((parts[0] === "corner" || parts[0] === "tab") && (parts[1] === "left" || parts[1] === "right")
+               && (parts.length === 6 || parts.length === 7)) {
+      var cx = clampInt(parts[2], 0, 4000), cy = clampInt(parts[3], 0, 4000)
+      var cw = clampInt(parts[4], 1, 4000), ch = clampInt(parts[5], 1, 4000)
+      var ck = parts.length === 7 ? clampInt(parts[6], 0, 4000) : 0
+      if (!isNaN(cx) && !isNaN(cy) && !isNaN(cw) && !isNaN(ch) && !isNaN(ck)) {
+        root.pad = Qt.rect(cx, cy, cw, ch); root.buttons = Math.min(ck, ch)
+        root.side = parts[1]; root.mode = parts[0]; return
+      }
     } else if ((parts[0] === "touchpad" || parts[0] === "pad") && (parts.length === 5 || parts.length === 6)) {
       var x = clampInt(parts[1], 0, 4000), y = clampInt(parts[2], 0, 4000)
       var w = clampInt(parts[3], 1, 4000), hh = clampInt(parts[4], 1, 4000)
@@ -107,10 +160,9 @@ Item {
     return shiftHeld && k.shift ? k.shift : k.label
   }
 
-  // Keyboard + touchpad -> the touchpad alone (one command: mode before on).
+  // Keyboard + touchpad -> the touchpad alone, where it last sat alone (keys off).
   function keyboardAway() {
-    var osk = "'" + Quickshell.env("HOME") + "/.local/bin/yogabook-osk'"
-    Quickshell.execDetached(["sh", "-c", osk + " mode pad && " + osk + " on"])
+    Quickshell.execDetached([Quickshell.env("HOME") + "/.local/bin/yogabook-osk", "keys"])
   }
 
   FileView {
@@ -300,12 +352,17 @@ Item {
 
         PadOutline { x: root.pad.x; y: 0 }
 
-        // Beside the touchpad's top right corner: add the keyboard, or put the touchpad away.
+        // Beside the touchpad's top right corner: add the keyboard, move the touchpad to
+        // the right corner, or put it away.
         Row {
           id: padButtons
           x: root.pad.x + root.pad.width + 16
           y: 0
           spacing: 12
+          PadButton {
+            glyph: "\u{F0142}"     // md-chevron-right: to the bottom right corner
+            onTapped: root.osk(["mode", "pad-right"])
+          }
           PadButton {
             glyph: "\u{F030C}"     // md-keyboard
             onTapped: root.osk(["mode", "touchpad"])
@@ -313,6 +370,158 @@ Item {
           PadButton {
             glyph: "\u{F0156}"     // md-close
             onTapped: { root.mode = "off"; root.osk(["off"]) }   // away at once; the file follows
+          }
+        }
+      }
+
+      // Touchpad on its own over the windows (a bottom corner, or wherever it was
+      // dragged): they run on underneath. A transparent surface over the whole screen,
+      // so the pad can sit anywhere. Only its buttons take input: for the cursor the
+      // pad is not there (it clicks what lies underneath), and the touch controller
+      // keeps finger touches inside the frame for the touchpad.
+      PanelWindow {
+        id: cornerWindow
+        screen: perScreen.modelData
+        visible: root.mode === "corner"
+        readonly property bool right: root.side === "right"
+        anchors { top: true; bottom: true; left: true; right: true }
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        mask: Region { item: cornerButtons }
+        WlrLayershell.namespace: "yogabook-touchpad"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Item {
+          id: cornerSpace
+          anchors.fill: parent
+        }
+
+        Rectangle {
+          id: cornerPad
+          x: root.pad.x + root.dragX
+          y: root.pad.y + root.dragY
+          width: root.pad.width
+          height: root.pad.height
+          // See-through: the window underneath stays readable; the outline marks the pad.
+          color: Qt.rgba(0, 0, 0, 0.5)
+          radius: 18
+          PadOutline { border.color: Qt.rgba(1, 1, 1, root.dragging ? 0.7 : 0.35) }
+        }
+
+        Row {
+          id: cornerButtons
+          // Above the pad (below it when there is no room), on the screen-edge side
+          // so the thumb finds them by the pad.
+          readonly property bool above: cornerPad.y >= height + 12
+          x: cornerWindow.right ? cornerPad.x + cornerPad.width - width : cornerPad.x
+          y: above ? cornerPad.y - height - 12 : cornerPad.y + cornerPad.height + 12
+          spacing: 12
+          layoutDirection: cornerWindow.right ? Qt.RightToLeft : Qt.LeftToRight
+          opacity: 0.85
+          PadButton {
+            glyph: cornerWindow.right ? "\u{F0142}" : "\u{F0141}"   // md-chevron right/left: fold away
+            onTapped: { root.mode = "tab"; root.osk(["collapse"]) }
+          }
+          // Drag handle: the pad follows the finger; let go and the touchpad moves there.
+          Rectangle {
+            width: 60
+            height: 60
+            radius: 14
+            color: Qt.rgba(1, 1, 1, dragArea.pressed ? 0.22 : 0.08)
+            border.width: 2
+            border.color: Qt.rgba(1, 1, 1, 0.16)
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "\u{F0041}"     // md-arrow-all
+              color: Qt.rgba(1, 1, 1, 0.75)
+              font.family: Style.font.family
+              font.pixelSize: 28
+            }
+            MouseArea {
+              id: dragArea
+              anchors.fill: parent
+              property point start
+              property point origin
+              onPressed: function(m) {
+                start = mapToItem(cornerSpace, m.x, m.y)
+                origin = Qt.point(root.dragX, root.dragY)
+                root.dragging = true
+                root.holdPad()
+              }
+              onPositionChanged: function(m) {
+                var p = mapToItem(cornerSpace, m.x, m.y)
+                var w = cornerSpace.width, h = cornerSpace.height
+                root.dragX = Math.max(-root.pad.x, Math.min(w - root.pad.width - root.pad.x, origin.x + p.x - start.x))
+                root.dragY = Math.max(-root.pad.y, Math.min(h - root.pad.height - root.pad.y, origin.y + p.y - start.y))
+              }
+              onReleased: { root.dragging = false; root.placePad(cornerSpace.width, cornerSpace.height) }
+              onCanceled: { root.dragging = false; root.dragX = 0; root.dragY = 0; root.releasePad("") }
+            }
+          }
+          PadButton {
+            glyph: "\u{F04E1}"     // md-swap-horizontal: the other bottom corner
+            onTapped: root.osk(["mode", cornerWindow.right ? "pad-left" : "pad-right"])
+          }
+          PadButton {
+            glyph: "\u{F030C}"     // md-keyboard
+            onTapped: root.osk(["mode", "touchpad"])
+          }
+          PadButton {
+            glyph: "\u{F0156}"     // md-close
+            onTapped: { root.mode = "off"; root.osk(["off"]) }
+          }
+        }
+      }
+
+      // The corner touchpad folded away: a small tab against the edge; a tap brings it back.
+      PanelWindow {
+        id: tabWindow
+        screen: perScreen.modelData
+        visible: root.mode === "tab"
+        readonly property bool right: root.side === "right"
+        // Against the edge it is nearest, level with where the touchpad was.
+        anchors { top: true; left: !right; right: right }
+        margins.top: Math.max(0, Math.round(root.pad.y + root.pad.height / 2 - implicitHeight / 2))
+        implicitWidth: 34
+        implicitHeight: 110
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "yogabook-touchpad"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Rectangle {
+          // Wider than the window by the overhang on the screen-edge side: that side's
+          // outline falls off the screen, so fill and outline run on under the edge.
+          readonly property int overhang: 20
+          x: tabWindow.right ? 0 : -overhang
+          width: parent.width + overhang
+          height: parent.height
+          color: Qt.rgba(0, 0, 0, tabArea.pressed ? 0.95 : 0.75)
+          border.width: 2
+          border.color: Qt.rgba(1, 1, 1, 0.22)
+          // Rounded on the inner side only; the outer side sits on the screen edge.
+          topLeftRadius: tabWindow.right ? 14 : 0
+          bottomLeftRadius: tabWindow.right ? 14 : 0
+          topRightRadius: tabWindow.right ? 0 : 14
+          bottomRightRadius: tabWindow.right ? 0 : 14
+
+          Text {
+            // Centred on the visible part.
+            x: (tabWindow.right ? 0 : parent.overhang) + (tabWindow.width - width) / 2
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: tabWindow.right ? "\u{F0141}" : "\u{F0142}"   // points inward: pull it out
+            color: Qt.rgba(1, 1, 1, 0.8)
+            font.family: Style.font.family
+            font.pixelSize: 26
+          }
+          MouseArea {
+            id: tabArea
+            anchors.fill: parent
+            onClicked: { root.mode = "off"; root.osk(["on"]) }
           }
         }
       }

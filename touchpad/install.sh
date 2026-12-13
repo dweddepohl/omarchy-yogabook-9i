@@ -25,7 +25,8 @@ elif [[ ! -f /usr/local/lib/yogabook/osk-US.bin ]]; then
 fi
 [[ -f /var/lib/yogabook/osk-enabled ]] || echo 0 > /var/lib/yogabook/osk-enabled
 [[ -f /var/lib/yogabook/osk-mode ]] || echo touchpad > /var/lib/yogabook/osk-mode
-chown "${SUDO_UID:-${PKEXEC_UID:-1000}}" /var/lib/yogabook/osk-enabled /var/lib/yogabook/osk-mode
+[[ -f /var/lib/yogabook/pad-hold ]] || echo 0 > /var/lib/yogabook/pad-hold   # touchpad off while dragged
+chown "${SUDO_UID:-${PKEXEC_UID:-1000}}" /var/lib/yogabook/osk-enabled /var/lib/yogabook/osk-mode /var/lib/yogabook/pad-hold
 # Group root may write the switch too: the service (root, but without capabilities)
 # turns it off when the keyboard's own close key is tapped.
 chmod 0664 /var/lib/yogabook/osk-enabled

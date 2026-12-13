@@ -17,5 +17,8 @@
   "level.2": "Medium",
   "level.3": "Strong",
   "rotation": "ROTATION",
-  "rotation.lock": "Lock rotation"
+  "rotation.lock": "Lock rotation",
+  "position.pad-left": "Left",
+  "position.pad": "Middle",
+  "position.pad-right": "Right"
 }

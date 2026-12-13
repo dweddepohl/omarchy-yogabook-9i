@@ -72,15 +72,33 @@ VIRTUAL_TOUCHPAD=yoga-book-virtual-touchpad
 TOUCHPAD_DISABLED="$HOME/.local/state/omarchy/toggles/hypr/touchpad-disabled-name"
 TOUCHPAD_PARK="3000x0"   # away from eDP-1 (1440 wide): the pointer cannot get there
 
+OSK_MODE=/var/lib/yogabook/osk-mode                # touchpad | top | bottom | pad[-left|-right|@x,y]
+PAD_TAB="${XDG_RUNTIME_DIR:-/tmp}/yogabook-pad-tab" # folded-away touchpad: where it was (pad-right, pad@x,y)
+PAD_FREE='^pad-(left|right)$|^pad@([01](\.[0-9]+)?),([01](\.[0-9]+)?)$'   # over the windows
+
 # Touchpad area in logical pixels "x y w h k" (from the service's config);
 # k = height of the haptic click button strip at its foot, 0 with haptics off.
+# With "left" or "right": the same size against that edge; with "@x,y" (top left, as
+# fractions) there, kept on the screen. As the service places it.
 touchpad_rect() {
-  awk -F= -v W="$W" -v H="$H" '
+  awk -F= -v W="$W" -v H="$H" -v side="${1:-}" '
     BEGIN { l=0.3101; r=0.6899; t=0.6111; b=1.0; hp=0; bh=0.07 }
     /^[[:space:]]*TOUCHPAD_LEFT/   { l=$2+0 } /^[[:space:]]*TOUCHPAD_RIGHT/  { r=$2+0 }
     /^[[:space:]]*TOUCHPAD_TOP/    { t=$2+0 } /^[[:space:]]*TOUCHPAD_BOTTOM/ { b=$2+0 }
     /^[[:space:]]*TOUCHPAD_HAPTICS/ { hp=$2+0 } /^[[:space:]]*TOUCHPAD_BUTTON_HEIGHT/ { bh=$2+0 }
-    END { printf "%d %d %d %d %d", l*W, t*H, (r-l)*W, (b-t)*H, (hp > 0 ? bh*H : 0) }' "$TOUCHPAD_CONF" 2>/dev/null || echo "360 576 720 288 0"
+    END { w=r-l; h=b-t
+          if (side == "left") { l=0 } else if (side == "right") { l=1-w }
+          else if (side ~ /^@/) { split(substr(side, 2), a, ","); l=a[1]+0; t=a[2]+0
+            if (l > 1-w) l=1-w; if (t > 1-h) t=1-h; if (l < 0) l=0; if (t < 0) t=0 }
+          printf "%d %d %d %d %d", l*W, t*H, w*W, h*H, (hp > 0 ? bh*H : 0) }' "$TOUCHPAD_CONF" 2>/dev/null || echo "360 576 720 288 0"
+}
+
+# A free touchpad (place: -left, -right or @x,y) as "<side> x y w h k"; the side is
+# the screen half its middle is in, for the buttons and the tab.
+free_rect() {
+  local p=${1#-} x y w rest
+  read -r x y w rest < <(touchpad_rect "$p")
+  echo "$(( x + w / 2 < W / 2 ? 0 : 1 )) $x $y $w $rest" | sed 's/^0/left/; s/^1/right/'
 }
 
 # Move windows on the bottom screen to the top screen's active workspace.
@@ -139,12 +157,17 @@ kb_position() {
 # State of the bottom screen: the keyboard position, or with the physical keyboard
 # off and something of ours on the screen: "0osk" on-screen keyboard with the touchpad
 # (whole screen covered), "0pad" the touchpad alone (the rest stays ordinary screen),
-# "0top"/"0bot" the on-screen keyboard alone, at the top or the bottom.
+# "0top"/"0bot" the on-screen keyboard alone, at the top or the bottom. The touchpad
+# in a corner or dragged is "0free<place>" (-left, -right, @x,y), folded to a tab "0tab<place>".
 dock_state() {
   local kb; kb=$(kb_position)
   local osk; osk=$(cat "$OSK_STATE" 2>/dev/null)
+  local mode; mode=$(cat "$OSK_MODE" 2>/dev/null)
+  local tab; tab=$(cat "$PAD_TAB" 2>/dev/null)
   if (( kb == 0 )) && [[ $osk == 2 ]]; then echo "0osk"
+  elif (( kb == 0 )) && [[ $osk == 4 && $mode =~ $PAD_FREE ]]; then echo "0free${mode#pad}"
   elif (( kb == 0 )) && [[ $osk == 4 ]]; then echo "0pad"
+  elif (( kb == 0 )) && [[ ${osk:-0} == 0 && $tab =~ $PAD_FREE ]]; then echo "0tab${tab#pad}"
   elif (( kb == 0 )) && [[ $osk == 1 ]]; then echo "0top"
   elif (( kb == 0 )) && [[ $osk == 3 ]]; then echo "0bot"
   else echo "$kb"; fi
@@ -182,6 +205,16 @@ apply() {
     read -r _ reserved _ <<<"$pad"
     reserved=$((H - reserved))
     blackout="pad $pad"
+  elif [[ $ds == 0free* ]]; then
+    # Touchpad in a corner or dragged: over the windows, nothing reserved (they run
+    # on to the edge). Folding it away to a tab shows that spot again.
+    blackout="corner $(free_rect "${ds#0free}")"
+  elif [[ $ds == 0tab* ]]; then
+    if [[ $o == normal ]]; then
+      blackout="tab $(free_rect "${ds#0tab}")"
+    else
+      rm -f "$PAD_TAB"   # rotated: no touchpad, so no tab to bring it back either
+    fi
   fi
   (( kb == 1 )) && blackout="touchpad $(touchpad_rect)"
   # Black area / touchpad outline (plugin daan.yogabook-blackout). First, before the
@@ -202,7 +235,7 @@ apply() {
   # it while it is gone (keyboard alone), that fails and Hyprland keeps it disabled.
   # So enable it here, unless it was turned off on purpose (omarchy-device-touchpad).
   local touchpad_on=""
-  if (( kb == 1 )) || [[ $ds == 0osk || $ds == 0pad ]]; then
+  if (( kb == 1 )) || [[ $ds == 0osk || $ds == 0pad || $ds == 0free* ]]; then
     [[ $(cat "$TOUCHPAD_DISABLED" 2>/dev/null) == "$VIRTUAL_TOUCHPAD" ]] ||
       touchpad_on="hl.device({ name = \"$VIRTUAL_TOUCHPAD\", enabled = true })"
   fi

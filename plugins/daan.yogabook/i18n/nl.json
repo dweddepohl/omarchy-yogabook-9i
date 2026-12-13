@@ -17,5 +17,8 @@
   "level.2": "Middel",
   "level.3": "Sterk",
   "rotation": "ROTATIE",
-  "rotation.lock": "Rotatie vergrendelen"
+  "rotation.lock": "Rotatie vergrendelen",
+  "position.pad-left": "Links",
+  "position.pad": "Midden",
+  "position.pad-right": "Rechts"
 }
