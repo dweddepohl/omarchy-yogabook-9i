@@ -115,6 +115,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | Part | Where | What it does |
 |---|---|---|
 | `yogabook-touchpad` | `touchpad/`, root service | Reads the bottom touchscreen (or the controller's touchpad report), creates the virtual touchpad with uinput, drives the controller over its serial port: touchpad and keyboard modes, haptics, keep-alive, re-init after suspend. In keyboard mode it passes the controller's keyboard through a virtual one (sticky modifiers) and tells the overlay which keys are touched. Runs without capabilities. |
+| `yogabook-input-kind` | `input/`, root service | Publishes whether the last input was touch, pen or keys (which device spoke, never what it said). With it the bottom screen shows a small keyboard tab while an app has a text field active (asked from fcitx5) and you work by touch or pen; a tap puts the keys on the screen. |
 | `yb9-report80` | `haptics/hid-bpf/` | A HID-BPF fixup that declares the controller's undocumented touchpad report, so the kernel passes it on. Loaded at boot and whenever the device reappears. |
 | libinput quirks | `onscreen-kbd/` | With the keyboard off, the laptop is in tablet mode and libinput would switch off the controller's keyboard and the virtual touchpad. |
 | `daan.yogabook` | `plugins/`, bar widget | The settings panel. |

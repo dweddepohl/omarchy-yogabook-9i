@@ -1,0 +1,87 @@
+#!/usr/bin/python3 -I
+"""Publish how the laptop is being operated: by touch, pen or keys.
+
+Writes /run/yogabook/input-kind (one word: touch | pen | keys) whenever the kind
+of the last input changes. The keyboard tab on the bottom screen (plugin
+daan.yogabook-blackout) shows only after touch or pen. Reads which device spoke,
+never what it said: no key codes or positions are looked at or kept.
+
+Keys typed on the on-screen keyboard do not count as keys: that keyboard is the
+thing the tab offers.
+"""
+import os
+import select
+import time
+
+from evdev import InputDevice, ecodes as e, list_devices
+
+OUT = "/run/yogabook/input-kind"
+OWN = {"Yoga Book On-screen Keyboard", "INGENIC Gadget Serial and keyboard Keyboard",
+       "Yoga Book Virtual Touchpad"}
+RESCAN = 5          # seconds: Bluetooth keyboards come and go
+
+
+def kind_of(dev):
+    name = dev.name
+    if name in OWN:
+        return None
+    caps = dev.capabilities()
+    keys = set(caps.get(e.EV_KEY, []))
+    if "Stylus" in name or e.BTN_TOOL_PEN in keys:
+        return "pen"
+    if "Touchscreen" in name or (e.BTN_TOUCH in keys and e.EV_ABS in caps and "ouchpad" not in name):
+        return "touch"
+    if e.KEY_A in keys and e.KEY_ENTER in keys:
+        return "keys"
+    return None
+
+
+def scan(devs):
+    paths = set(list_devices())
+    for path in list(devs):
+        if path not in paths:
+            devs.pop(path)[0].close()
+    for path in paths - set(devs):
+        try:
+            dev = InputDevice(path)
+            kind = kind_of(dev)
+        except OSError:
+            continue
+        if kind:
+            devs[path] = (dev, kind)
+        else:
+            dev.close()
+
+
+def publish(kind):
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT + ".tmp", "w") as f:
+        f.write(kind + "\n")
+    os.chmod(OUT + ".tmp", 0o644)
+    os.replace(OUT + ".tmp", OUT)
+
+
+def main():
+    devs, last, scanned = {}, None, 0.0
+    while True:
+        now = time.monotonic()
+        if now - scanned >= RESCAN:
+            scan(devs)
+            scanned = now
+        by_fd = {dev.fd: (path, dev, kind) for path, (dev, kind) in devs.items()}
+        ready, _, _ = select.select(list(by_fd), [], [], RESCAN)
+        for fd in ready:
+            path, dev, kind = by_fd[fd]
+            try:
+                real = any(ev.type in (e.EV_KEY, e.EV_ABS) for ev in dev.read())
+            except OSError:
+                devs.pop(path, None)
+                dev.close()
+                continue
+            if real and kind != last:
+                publish(kind)
+                last = kind
+
+
+if __name__ == "__main__":
+    main()

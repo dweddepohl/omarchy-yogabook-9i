@@ -309,6 +309,59 @@ Item {
     Quickshell.execDetached([Quickshell.env("HOME") + "/.local/bin/yogabook-osk"].concat(args))
   }
 
+  // Keyboard tab: a small tab with a keyboard on it at the bottom edge of the bottom
+  // screen, shown while an app has a text field active and the laptop is being
+  // operated by touch or pen with no keys on the screen. A tap puts the keys there.
+  //  - /run/yogabook/input-kind (service yogabook-input-kind): touch | pen | keys,
+  //    the kind of the last input.
+  //  - fcitx5 knows which input contexts are focused: apps report a text field to
+  //    the input method (text-input), and its DebugInfo lists them with "focus:1".
+  //    Asked only while the tab could show.
+  property string inputKind: ""
+  property bool textField: false
+  property bool tabWanted: false      // textField, held a moment: no flicker between fields
+  readonly property bool touchOrPen: inputKind === "touch" || inputKind === "pen"
+  readonly property bool tabPossible: touchOrPen && !oskActive
+  onTabPossibleChanged: if (!tabPossible) { textField = false; tabWanted = false }
+  onTextFieldChanged: {
+    if (textField) { tabLinger.stop(); tabWanted = true }
+    else tabLinger.restart()
+  }
+
+  Timer { id: tabLinger; interval: 1200; onTriggered: root.tabWanted = root.textField }
+
+  FileView {
+    id: inputKindFile
+    path: "/run/yogabook/input-kind"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      var kind = text().trim()
+      root.inputKind = (kind === "touch" || kind === "pen" || kind === "keys") ? kind : ""
+    }
+    onLoadFailed: root.inputKind = ""
+  }
+
+  // The watcher can miss a replaced file (see osk-keys below).
+  Timer { interval: 2000; running: true; repeat: true; onTriggered: inputKindFile.reload() }
+
+  Process {
+    id: textFieldProbe
+    command: ["busctl", "--user", "--timeout=1", "call", "org.fcitx.Fcitx5", "/controller",
+              "org.fcitx.Fcitx.Controller1", "DebugInfo"]
+    stdout: StdioCollector {
+      onStreamFinished: root.textField = root.tabPossible && text.indexOf(" focus:1") >= 0
+    }
+  }
+
+  Timer {
+    interval: 400
+    running: root.tabPossible
+    repeat: true
+    onTriggered: if (!textFieldProbe.running) textFieldProbe.running = true
+  }
+
   FileView {
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/yogabook-blackout"
     watchChanges: true
@@ -539,6 +592,50 @@ Item {
             id: tabArea
             anchors.fill: parent
             onClicked: { root.mode = "off"; root.osk(["on"]) }
+          }
+        }
+      }
+
+      // The keyboard tab (see tabWanted): against the bottom edge, in the middle, or
+      // to the left while the touchpad alone has the middle.
+      PanelWindow {
+        id: keysTab
+        screen: perScreen.modelData
+        visible: root.tabWanted && root.tabPossible
+        anchors { bottom: true; left: true }
+        margins.left: Math.round(perScreen.modelData.width * (root.oskState === 4 ? 0.12 : 0.5) - implicitWidth / 2)
+        implicitWidth: 120
+        implicitHeight: 40
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "yogabook-touchpad"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Rectangle {
+          // Taller than the window by the overhang: the lower outline falls off the screen.
+          readonly property int overhang: 20
+          width: parent.width
+          height: parent.height + overhang
+          color: Qt.rgba(0, 0, 0, keysTabArea.pressed ? 0.95 : 0.75)
+          border.width: 2
+          border.color: Qt.rgba(1, 1, 1, 0.22)
+          topLeftRadius: 14
+          topRightRadius: 14
+
+          Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: (keysTab.height - height) / 2
+            textFormat: Text.PlainText
+            text: "\u{F030C}"   // md-keyboard
+            color: Qt.rgba(1, 1, 1, 0.8)
+            font.family: Style.font.family
+            font.pixelSize: 26
+          }
+          MouseArea {
+            id: keysTabArea
+            anchors.fill: parent
+            onClicked: { root.tabWanted = false; root.osk(["keys"]) }
           }
         }
       }
