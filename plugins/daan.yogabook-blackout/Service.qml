@@ -177,14 +177,31 @@ Item {
     onLoadFailed: root.oskState = 0
   }
 
+  // The service replaces this file on every change, often twice within 10 ms
+  // (a tap: key down, key up). The watcher then misses the second one now and
+  // then, and the keys would show a stale state (a latched Super not lit) until
+  // the next touch. So also look a few times a second while the keys are shown.
+  property string oskKeysText: ""
+
+  Timer {
+    interval: root.idle ? 1000 : 150
+    running: root.oskActive
+    repeat: true
+    onTriggered: oskKeysFile.reload()
+  }
+
   FileView {
+    id: oskKeysFile
     path: "/run/yogabook/osk-keys"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
+      var raw = text()
+      if (raw === root.oskKeysText) return
+      root.oskKeysText = raw
       try {
-        var d = JSON.parse(text())
+        var d = JSON.parse(raw)
         root.touchRects = Array.isArray(d.touch) ? d.touch.slice(0, 20) : []
         root.heldKeys = Array.isArray(d.held) ? d.held.slice(0, 20).map(String) : []
         root.capsLock = d.caps === true
