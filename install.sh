@@ -36,7 +36,7 @@ say "System services (sudo)"
 sudo bash onscreen-kbd/install.sh     # libinput quirks (take effect at the next login)
 sudo bash haptics/hid-bpf/install.sh  # HID-BPF fixup that exposes the touchpad report
 sudo bash touchpad/install.sh         # yogabook-touchpad service
-sudo bash input/install.sh            # yogabook-input-kind service (touch | pen | keys, for the keyboard tab)
+sudo bash input-mode/install.sh       # yogabook-input-mode service (touch | keys, for the keyboard tab)
 sudo install -m 0644 audio/yogabook-audio.conf /etc/modprobe.d/yogabook-audio.conf  # speaker fix (after reboot)
 
 # --- user parts --------------------------------------------------------------

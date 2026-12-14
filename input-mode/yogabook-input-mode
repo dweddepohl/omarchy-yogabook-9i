@@ -1,0 +1,120 @@
+#!/usr/bin/python3
+"""Lenovo Yoga Book 9: which kind of input was used last.
+
+Writes "touch" or "keys" to /run/yogabook/input-mode, only when it changes:
+
+  touch   a finger or the pen on (or, for the pen, just above) one of the screens
+  keys    a key pressed on a physical keyboard (Bluetooth or USB)
+
+The on-screen keyboard is the touch controller typing (17ef:6161), and the
+virtual touchpad and its pass-through keyboard are uinput devices under the
+same vendor id: none of them is a physical keyboard. The shell plugin
+daan.yogabook-blackout reads the file for its keyboard tab.
+"""
+import glob
+import os
+import select
+import sys
+
+import evdev
+from evdev import ecodes as e
+
+STATE = "/run/yogabook/input-mode"
+BUS_I8042, BUS_VIRTUAL = 0x11, 0x06
+# The touch controller's own keyboard and the virtual devices of yogabook-touchpad.
+OWN = {(0x17EF, 0x6161), (0x17EF, 0x6162), (0x17EF, 0x6163)}
+PEN_TOOLS = {e.BTN_TOOL_PEN, e.BTN_TOOL_RUBBER}
+
+
+def kind(dev):
+    """'touch' for a touchscreen or pen digitiser, 'keys' for a physical keyboard."""
+    caps = dev.capabilities()
+    keys = set(caps.get(e.EV_KEY, []))
+    if e.INPUT_PROP_DIRECT in dev.input_props() and (e.BTN_TOUCH in keys or keys & PEN_TOOLS):
+        return "touch"
+    info = dev.info
+    if (info.vendor, info.product) in OWN or info.bustype in (BUS_VIRTUAL, BUS_I8042):
+        return None
+    if {e.KEY_A, e.KEY_Z, e.KEY_ENTER} <= keys:
+        return "keys"
+    return None
+
+
+def write(mode):
+    # In place: the plugin watches this file, and a rename would drop its watch.
+    with open(STATE, "w") as f:
+        f.write(mode + "\n")
+
+
+def main():
+    devices = {}   # path -> (device, kind)
+    mode = None
+    poller = select.poll()
+
+    def drop(path):
+        dev, _ = devices.pop(path)
+        try:
+            poller.unregister(dev.fd)
+        except (KeyError, OSError):
+            pass
+        try:
+            dev.close()
+        except OSError:
+            pass
+
+    def scan():
+        # Not evdev.list_devices(): it skips devices that are not writable, and the
+        # unit only allows reading them.
+        present = set(glob.glob("/dev/input/event*"))
+        for path in list(devices):
+            if path not in present:
+                drop(path)
+        for path in present - set(devices):
+            try:
+                dev = evdev.InputDevice(path, readonly=True)
+                k = kind(dev)
+            except OSError:
+                continue
+            if k is None:
+                dev.close()
+                continue
+            devices[path] = (dev, k)
+            poller.register(dev.fd, select.POLLIN)
+
+    if not os.path.exists(STATE):
+        write("keys")
+    last_scan = 0.0
+    while True:
+        now = os.times().elapsed
+        if now - last_scan >= 3:
+            scan()
+            last_scan = now
+        by_fd = {dev.fd: (path, dev, k) for path, (dev, k) in devices.items()}
+        for fd, _ in poller.poll(3000):
+            if fd not in by_fd:
+                continue
+            path, dev, k = by_fd[fd]
+            try:
+                events = list(dev.read())
+            except BlockingIOError:
+                continue
+            except OSError:
+                drop(path)
+                continue
+            for ev in events:
+                if ev.type != e.EV_KEY or ev.value != 1:
+                    continue
+                if k == "touch":
+                    hit = ev.code == e.BTN_TOUCH or ev.code in PEN_TOOLS
+                else:
+                    hit = ev.code < e.BTN_MISC
+                if hit and mode != k:
+                    mode = k
+                    write(mode)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

@@ -1,0 +1,24 @@
+[Unit]
+Description=Lenovo Yoga Book 9 last-used input (touch or physical keyboard)
+
+[Service]
+RuntimeDirectory=yogabook
+RuntimeDirectoryMode=0755
+# Keep /run/yogabook across restarts: the shell plugins watch files in it.
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /usr/local/bin/yogabook-input-mode
+Restart=always
+RestartSec=2
+# Only reads input devices.
+DevicePolicy=closed
+DeviceAllow=char-input r
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

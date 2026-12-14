@@ -312,15 +312,15 @@ Item {
   // Keyboard tab: a small tab with a keyboard on it at the bottom edge of the bottom
   // screen, shown while an app has a text field active and the laptop is being
   // operated by touch or pen with no keys on the screen. A tap puts the keys there.
-  //  - /run/yogabook/input-kind (service yogabook-input-kind): touch | pen | keys,
-  //    the kind of the last input.
+  //  - /run/yogabook/input-mode (service yogabook-input-mode): touch | keys, the
+  //    kind of the last input (touch is a finger or the pen).
   //  - fcitx5 knows which input contexts are focused: apps report a text field to
   //    the input method (text-input), and its DebugInfo lists them with "focus:1".
   //    Asked only while the tab could show.
   property string inputKind: ""
   property bool textField: false
   property bool tabWanted: false      // textField, held a moment: no flicker between fields
-  readonly property bool touchOrPen: inputKind === "touch" || inputKind === "pen"
+  readonly property bool touchOrPen: inputKind === "touch"
   readonly property bool tabPossible: touchOrPen && !oskActive
   onTabPossibleChanged: if (!tabPossible) { textField = false; tabWanted = false }
   onTextFieldChanged: {
@@ -332,13 +332,13 @@ Item {
 
   FileView {
     id: inputKindFile
-    path: "/run/yogabook/input-kind"
+    path: "/run/yogabook/input-mode"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
       var kind = text().trim()
-      root.inputKind = (kind === "touch" || kind === "pen" || kind === "keys") ? kind : ""
+      root.inputKind = (kind === "touch" || kind === "keys") ? kind : ""
     }
     onLoadFailed: root.inputKind = ""
   }

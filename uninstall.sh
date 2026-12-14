@@ -21,8 +21,8 @@ auto=~/.config/hypr/autostart.lua
 
 sudo bash -c '
   systemctl disable --now yogabook-touchpad.service yogabook-hid-bpf.service 2>/dev/null
-  systemctl disable --now yogabook-input-kind.service 2>/dev/null
-  rm -f /etc/systemd/system/yogabook-input-kind.service /usr/local/bin/yogabook-input-kind /run/yogabook/input-kind
+  systemctl disable --now yogabook-input-mode.service 2>/dev/null
+  rm -f /etc/systemd/system/yogabook-input-mode.service /usr/local/bin/yogabook-input-mode /run/yogabook/input-mode
   rm -f /etc/systemd/system/yogabook-touchpad.service /etc/systemd/system/yogabook-hid-bpf.service \
         /etc/udev/rules.d/70-yogabook-hid-bpf.rules \
         /usr/local/bin/yogabook-touchpad /usr/local/bin/yogabook-hid-bpf \
