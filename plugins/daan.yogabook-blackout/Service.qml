@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -321,7 +322,10 @@ Item {
   property bool textField: false
   property bool tabWanted: false      // textField, held a moment: no flicker between fields
   readonly property bool touchOrPen: inputKind === "touch"
-  readonly property bool tabPossible: touchOrPen && !oskActive
+  // Never with the real keyboard lying on the screen (strip: at the bottom, touchpad:
+  // at the top): the keys are already there.
+  readonly property bool keyboardOnScreen: mode === "strip" || mode === "touchpad"
+  readonly property bool tabPossible: touchOrPen && !oskActive && !keyboardOnScreen
   onTabPossibleChanged: if (!tabPossible) { textField = false; tabWanted = false }
   onTextFieldChanged: {
     if (textField) { tabLinger.stop(); tabWanted = true }
@@ -417,7 +421,28 @@ Item {
         exclusionMode: ExclusionMode.Ignore
         mask: Region { item: padButtons }
         WlrLayershell.namespace: "yogabook-blackout"
-        WlrLayershell.layer: WlrLayer.Bottom
+        // A fullscreen window ignores the reserved strip and covers the Bottom
+        // layer: the touchpad would work but not be seen. Then it goes over it.
+        // Asked from Hyprland itself (Quickshell's own workspace state is not
+        // filled in until a workspace event has passed).
+        id: padWindow
+        property bool underFullscreen: false
+        WlrLayershell.layer: underFullscreen ? WlrLayer.Overlay : WlrLayer.Bottom
+        Process {
+          id: fullscreenProbe
+          command: ["sh", "-c", "id=$(hyprctl monitors -j | jq -r --arg m \"$1\" '.[]|select(.name==$m).activeWorkspace.id'); hyprctl workspaces -j | jq -r --argjson i \"${id:-0}\" '.[]|select(.id==$i).hasfullscreen'", "probe", perScreen.modelData.name]
+          stdout: StdioCollector { onStreamFinished: padWindow.underFullscreen = text.trim() === "true" }
+        }
+        function probeFullscreen() { if (padWindow.visible) fullscreenProbe.running = true }
+        onVisibleChanged: probeFullscreen()
+        Component.onCompleted: probeFullscreen()
+        Connections {
+          target: Hyprland
+          function onRawEvent(event) {
+            if (["fullscreen", "workspace", "workspacev2", "focusedmon", "openwindow", "closewindow", "movewindow", "moveworkspace"].indexOf(event.name) >= 0)
+              padWindow.probeFullscreen()
+          }
+        }
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
         PadOutline { x: root.pad.x; y: 0 }
@@ -458,7 +483,8 @@ Item {
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
         mask: Region { item: cornerButtons }
-        WlrLayershell.namespace: "yogabook-touchpad"
+        // Own name: hyprexpo lets this one float over a full overview (float_layer).
+        WlrLayershell.namespace: "yogabook-touchpad-float"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 

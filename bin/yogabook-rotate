@@ -11,6 +11,13 @@
 #   yogabook-rotate daemon                 background process: follows the sensor
 #   yogabook-rotate set <orientation>      apply one orientation once
 #   yogabook-rotate lock [on|off|toggle]   lock rotation in the current orientation
+#   yogabook-rotate yoga [on|off|auto|toggle|status]
+#                                          Yoga mode: the top screen shows the same
+#                                          picture as the bottom one, upside down, for
+#                                          whoever sits across from you. No rotation
+#                                          meanwhile. auto = by itself once the laptop
+#                                          stands as a tent (hinge past flat).
+#   yogabook-rotate rescue                 centre floating windows left outside every screen
 #   yogabook-rotate status
 #
 # Keyboard on the bottom screen (keyboard_position from lenovo-yb9-kbdock):
@@ -30,6 +37,65 @@ SETTLE=1                                  # seconds to hold still before rotatin
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/yogabook"
 LOCK_FILE="$STATE_DIR/rotation-locked"
+YOGA_FILE="$STATE_DIR/yoga-mode"                              # on | auto; absent = off
+YOGA_ACTIVE_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-yoga"     # 1 while the screens are set that way
+# The top screen's workspaces from before Yoga mode: "<front> <id>..."
+YOGA_TOP_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-yoga-top"
+# Tent for "auto": the hinge between these angles (degrees; 180 = flat, 360 = folded
+# back to a tablet). Wider to leave than to enter.
+TENT_IN_MIN=200 TENT_IN_MAX=340 TENT_OUT_MIN=190 TENT_OUT_MAX=350
+HINGE_FILE=$(for d in /sys/bus/iio/devices/iio:device*; do
+  [[ $(cat "$d/name" 2>/dev/null) == hinge ]] && echo "$d/in_angl0_raw" && break; done)
+
+# A screen that mirrors another has no workspaces: Hyprland moves those of the top
+# screen to the bottom one and does not move them back. So remember which they were
+# and which was in front, and bring them back afterwards.
+yoga_save_top() {
+  [[ -f $YOGA_TOP_FILE ]] && return
+  local front ids
+  front=$(hyprctl monitors -j | jq -r '.[] | select(.name == "eDP-1") | .activeWorkspace.id // 0')
+  ids=$(hyprctl workspaces -j | jq -r '[.[] | select(.monitor == "eDP-1" and .id > 0) | .id] | sort | join(" ")')
+  echo "${front:-0} $ids" >"$YOGA_TOP_FILE"
+}
+yoga_restore_top() {
+  [[ -f $YOGA_TOP_FILE ]] || return
+  local front ids id cmds="" focused
+  read -r front ids <"$YOGA_TOP_FILE"
+  rm -f "$YOGA_TOP_FILE"
+  sleep 0.3   # the top screen has to be back first
+  focused=$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')
+  for id in $ids; do
+    cmds+="if hl.get_workspace($id) then hl.dispatch(hl.dsp.workspace.move({ workspace = \"$id\", monitor = \"eDP-1\" })) end "
+  done
+  if (( front > 0 )); then
+    cmds+="if hl.get_workspace($front) then hl.dispatch(hl.dsp.focus({ monitor = \"eDP-1\" })) hl.dispatch(hl.dsp.focus({ workspace = \"$front\" })) end "
+  fi
+  [[ -n $focused ]] && cmds+="hl.dispatch(hl.dsp.focus({ monitor = \"$focused\" }))"
+  [[ -n $cmds ]] && hyprctl eval "$cmds" >/dev/null
+}
+
+# The Yoga mode setting: off, on or auto.
+yoga_setting() {
+  local v; v=$(cat "$YOGA_FILE" 2>/dev/null)
+  [[ -f $YOGA_FILE ]] || { echo off; return; }
+  [[ $v == auto ]] && echo auto || echo on
+}
+
+# Should Yoga mode be active now (1) or not (0)?
+yoga_wanted() {
+  case $(yoga_setting) in
+    on) echo 1 ;;
+    auto)
+      local a; a=$(cat "$HINGE_FILE" 2>/dev/null)
+      [[ $a =~ ^[0-9]+$ ]] || { echo 0; return; }
+      if [[ $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) == 1 ]]; then
+        (( a >= TENT_OUT_MIN && a <= TENT_OUT_MAX )) && echo 1 || echo 0
+      else
+        (( a >= TENT_IN_MIN && a <= TENT_IN_MAX )) && echo 1 || echo 0
+      fi ;;
+    *) echo 0 ;;
+  esac
+}
 CURRENT_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-orientation"
 mkdir -p "$STATE_DIR"
 
@@ -177,6 +243,13 @@ apply() {
   local o=$1 t1 p1 t2 p2 ti kb ds
   ds=$(dock_state)
   kb=${ds:0:1}
+  # Yoga mode: both screens show the bottom one, the top one upside down. The laptop
+  # then counts as upright however it stands (as a tent the sensor reports anything).
+  # Not while the bottom screen itself is taken (keyboard at the top, or on-screen
+  # keyboard with touchpad): there is no picture to share then.
+  local yoga=0
+  local yoga_want; yoga_want=$(yoga_wanted)
+  if (( yoga_want )) && (( kb != 1 )) && [[ $ds != 0osk ]]; then yoga=1; o=normal; fi
   # On-screen keyboard and rotation: the keys are fixed to the panel, so whoever
   # turns the laptop does not want a keyboard. Off in any orientation but normal,
   # back when the laptop is upright again (only if rotating turned it off).
@@ -264,17 +337,31 @@ apply() {
     end, { timeout = 8, type = \"repeat\" })"
   fi
 
+  # The top screen: its own picture, or in Yoga mode that of the bottom one, turned
+  # half a turn. Pen and finger on the top screen then point into that shared
+  # picture, so they too are turned half a turn and mapped to the bottom screen.
+  local top_monitor top_output=eDP-1 top_ti=$ti
+  if (( yoga )); then
+    top_monitor="hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $(( (t1 + 2) % 4 )), mirror = \"eDP-2\" })"
+    top_output=eDP-2 top_ti=$(( (ti + 2) % 4 ))
+  else
+    top_monitor="hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $t1, mirror = \"\" })"
+  fi
+
+  (( yoga )) && yoga_save_top
   # One eval: both screens, pens and touchscreens at once.
   hyprctl eval "
     $guard
     $touchpad_on
-    hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $t1 })
+    $top_monitor
     $bottom_monitor
-    hl.device({ name = \"$DEV-stylus-top\", output = \"eDP-1\", transform = $ti })
-    hl.device({ name = \"$DEV-touchscreen-top\", output = \"eDP-1\", transform = $ti })
+    hl.device({ name = \"$DEV-stylus-top\", output = \"$top_output\", transform = $top_ti })
+    hl.device({ name = \"$DEV-touchscreen-top\", output = \"$top_output\", transform = $top_ti })
     hl.device({ name = \"$DEV-stylus-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
     hl.device({ name = \"$DEV-touchscreen-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
   " >/dev/null
+  (( yoga )) || yoga_restore_top
+  rescue_offscreen
   # Screen free again (no longer parked): the moved windows go back.
   [[ $bottom_monitor != *"$TOUCHPAD_PARK"* ]] && restore_moved_windows
   # If the pointer was on the bottom screen it is now stuck on the parked screen:
@@ -285,6 +372,7 @@ apply() {
   fi
   echo "$o" >"$CURRENT_FILE"   # the sensor orientation, to return to when the keyboard comes off
   echo "$ds" >"$DOCK_APPLIED_FILE"
+  echo "$yoga_want" >"$YOGA_ACTIVE_FILE"
 }
 
 kb_message() {
@@ -308,6 +396,28 @@ layer_rules() {
   hyprctl eval 'hl.layer_rule({ match = { namespace = "^yogabook-(osk|osk-reserve|blackout|touchpad)$" }, no_anim = true, animation = "none" })' >/dev/null 2>&1
 }
 
+# A floating window that is on no screen any more: back in view, centred on the
+# screen of its workspace. That happens when a screen loses its own place (Yoga
+# mode: the top one mirrors the bottom one) and a window then jumps back to its old
+# position, for instance on leaving fullscreen.
+rescue_offscreen() {
+  local boxes addrs a cmds=""
+  boxes=$(hyprctl monitors -j | jq -c '[.[] | select(.disabled == false and (.mirrorOf == "none" or .mirrorOf == null))
+    | (if (.transform % 2) == 1 then {w: (.height / .scale), h: (.width / .scale)} else {w: (.width / .scale), h: (.height / .scale)} end) as $s
+    | {x: .x, y: .y, w: $s.w, h: $s.h}]') || return
+  [[ -n $boxes && $boxes != "[]" ]] || return
+  addrs=$(hyprctl clients -j | jq -r --argjson m "$boxes" '.[]
+    | select(.mapped and .floating and .fullscreen == 0 and .workspace.id > 0)
+    | (.at[0] + .size[0] / 2) as $cx | (.at[1] + .size[1] / 2) as $cy
+    | select([$m[] | select($cx >= .x and $cx < .x + .w and $cy >= .y and $cy < .y + .h)] | length == 0)
+    | .address')
+  for a in $addrs; do
+    cmds+="hl.dispatch(hl.dsp.window.center({ window = \"address:$a\" })) "
+  done
+  [[ -n $cmds ]] && hyprctl eval "$cmds" >/dev/null
+  return 0
+}
+
 # A Hyprland config reload restores the configured monitor settings; then apply
 # the current orientation again.
 watch_reloads() {
@@ -318,6 +428,9 @@ watch_reloads() {
       sleep 0.5
       layer_rules
       [[ -f $CURRENT_FILE ]] && apply "$(cat "$CURRENT_FILE")"
+    elif [[ $ev == "fullscreen>>0" ]]; then
+      sleep 0.2
+      rescue_offscreen
     fi
   done
 }
@@ -378,9 +491,15 @@ daemon() {
         else
           kb_seen=""
         fi
+        # Yoga mode on auto: the laptop was folded to a tent, or back again.
+        if [[ $(yoga_wanted) != "$(cat "$YOGA_ACTIVE_FILE" 2>/dev/null || echo 0)" ]]; then
+          o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
+          [[ -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
+          apply "$o"
+        fi
         # No new change for SETTLE seconds: rotate now.
         if [[ -n $pending ]]; then
-          if [[ ! -f $LOCK_FILE && $pending != "$(cat "$CURRENT_FILE" 2>/dev/null)" ]]; then
+          if [[ ! -f $LOCK_FILE && $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) != 1 && $pending != "$(cat "$CURRENT_FILE" 2>/dev/null)" ]]; then
             apply "$pending"
           fi
           pending=""
@@ -409,11 +528,35 @@ case "${1:-status}" in
       o=$(sensor_orientation) && apply "$o"
     fi
     ;;
+  yoga)
+    was=$(yoga_setting)
+    case "${2:-toggle}" in
+      on) echo on >"$YOGA_FILE" ;;
+      auto) echo auto >"$YOGA_FILE" ;;
+      off) rm -f "$YOGA_FILE" ;;
+      toggle) [[ $was == off ]] && echo on >"$YOGA_FILE" || rm -f "$YOGA_FILE" ;;
+      # the setting, and whether the screens are set that way now
+      status) echo "$was $([[ $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) == 1 ]] && echo active || echo inactive)"; exit 0 ;;
+      *) echo "usage: yogabook-rotate yoga [on|off|auto|toggle|status]" >&2; exit 2 ;;
+    esac
+    now=$(yoga_setting)
+    [[ $now == "$was" ]] && exit 0
+    case $now in
+      on) omarchy-osd -i display -m "Yoga mode on" ;;
+      auto) omarchy-osd -i display -m "Yoga mode automatic" ;;
+      off) omarchy-osd -i display -m "Yoga mode off" ;;
+    esac >/dev/null 2>&1 || true
+    o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
+    [[ -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
+    apply "$o"
+    ;;
+  rescue) rescue_offscreen ;;
   status)
     echo "orientation: $(cat "$CURRENT_FILE" 2>/dev/null || echo unknown)"
     echo "sensor: $(sensor_orientation || echo unknown)"
     echo "locked: $([[ -f $LOCK_FILE ]] && echo yes || echo no)"
+    echo "yoga mode: $(yoga_setting) (now $([[ $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) == 1 ]] && echo on || echo off), hinge $(cat "$HINGE_FILE" 2>/dev/null || echo ?) degrees)"
     echo "keyboard: $(kb_position) (applied: $(cat "$DOCK_APPLIED_FILE" 2>/dev/null || echo ?)) [0=off 1=top 2=bottom; 0osk/0pad/0top/0bot = on-screen keyboard and touchpad]"
     ;;
-  *) sed -n '2,21p' "$0"; exit 1 ;;
+  *) sed -n '2,28p' "$0"; exit 1 ;;
 esac

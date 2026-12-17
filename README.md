@@ -43,6 +43,10 @@ worked out from USB captures; no firmware is changed.
 book mode), and pen and touch follow. Super+Shift+Alt+R locks rotation if you bind it (see
 below).
 
+**Yoga mode**: the top screen shows the same picture as the bottom one, upside down, for
+whoever sits across from you. `yogabook-rotate yoga on|off|auto`; `auto` turns it on by
+itself while the laptop stands as a tent (hinge past flat) and off again afterwards.
+
 **Speakers that sound right**: out of the box Linux takes this laptop's audio for a
 Legion gaming laptop, and the speakers lose nearly everything above 4 kHz: muffled, like
 someone talking in a box. One driver option fixes it (measured flat to 16 kHz again, and
@@ -109,6 +113,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | On-screen keyboard on/off, layout | bar panel, or `yogabook-osk on\|off\|toggle`, `yogabook-osk mode touchpad\|top\|bottom\|pad\|pad-left\|pad-right` (`pad` = the touchpad alone; `pad@x,y` = dragged there), `yogabook-osk collapse`, `yogabook-osk touch\|keys` |
 | Touchpad area, button strip height | `/etc/yogabook-touchpad.conf`, then `sudo systemctl restart yogabook-touchpad` |
 | Rotation | `yogabook-rotate status`, `yogabook-rotate lock on\|off\|toggle` |
+| Yoga mode (top screen mirrors the bottom one, upside down) | `yogabook-rotate yoga on\|off\|auto\|toggle\|status` |
 
 ## How it works
 
