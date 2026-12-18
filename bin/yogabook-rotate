@@ -18,6 +18,10 @@
 #                                          meanwhile. auto = by itself once the laptop
 #                                          stands as a tent (hinge past flat).
 #   yogabook-rotate rescue                 centre floating windows left outside every screen
+#   yogabook-rotate span [on|off|toggle|status]
+#                                          the active window over both screens: full
+#                                          height upright, full width in book mode. The
+#                                          bar hides meanwhile. Again: back as it was.
 #   yogabook-rotate status
 #
 # Keyboard on the bottom screen (keyboard_position from lenovo-yb9-kbdock):
@@ -361,6 +365,7 @@ apply() {
     hl.device({ name = \"$DEV-touchscreen-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
   " >/dev/null
   (( yoga )) || yoga_restore_top
+  span_refit
   rescue_offscreen
   # Screen free again (no longer parked): the moved windows go back.
   [[ $bottom_monitor != *"$TOUCHPAD_PARK"* ]] && restore_moved_windows
@@ -424,6 +429,75 @@ rescue_offscreen() {
   return 0
 }
 
+# One window over both screens. Hyprland has no desktop across two screens, but a
+# floating window may lie over the seam. Remembered: "<address> <floating> <x> <y>
+# <w> <h> <bar hidden by us>", to put it back.
+SPAN_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-span"
+BAR_OFF="$HOME/.local/state/omarchy/toggles/bar-off"
+# The area of both screens together (without reserved edges) as "x y w h"; nothing
+# when they do not adjoin (bottom screen parked or mirrored).
+span_box() {
+  hyprctl monitors -j | jq -r '[.[] | select(.disabled == false and (.mirrorOf == "none" or .mirrorOf == null))
+      | (if (.transform % 2) == 1 then {w: (.height / .scale), h: (.width / .scale)} else {w: (.width / .scale), h: (.height / .scale)} end) as $s
+      | {x: .x, y: .y, w: $s.w, h: $s.h, r: .reserved}] as $m
+    | if ($m | length) != 2 then empty else
+        ([$m[].x] | min) as $x0 | ([$m[].y] | min) as $y0
+        | ([$m[] | .x + .w] | max) as $x1 | ([$m[] | .y + .h] | max) as $y1
+        | if (($x1 - $x0) * ($y1 - $y0)) != ([$m[] | .w * .h] | add) then empty else
+            ([$m[] | .x + .r[0]] | min) as $ux0 | ([$m[] | .y + .r[1]] | min) as $uy0
+            | ([$m[] | .x + .w - .r[2]] | max) as $ux1 | ([$m[] | .y + .h - .r[3]] | max) as $uy1
+            | "\($ux0 | floor) \($uy0 | floor) \(($ux1 - $ux0) | floor) \(($uy1 - $uy0) | floor)"
+          end
+      end'
+}
+span_fit() {
+  local a=$1 box x y w h
+  box=$(span_box); [[ -n $box ]] || return 1
+  read -r x y w h <<<"$box"
+  hyprctl eval "hl.dispatch(hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$a\" })) hl.dispatch(hl.dsp.window.move({ x = $x, y = $y, window = \"address:$a\" }))" >/dev/null
+}
+span_on() {
+  [[ -f $SPAN_FILE ]] && return 0
+  local win a fl x y w h bar=0
+  [[ -n $(span_box) ]] || { omarchy-osd -i display -m "Cannot spread right now" >/dev/null 2>&1; return 1; }
+  win=$(hyprctl activewindow -j) || return 1
+  a=$(jq -r '.address // empty' <<<"$win"); [[ -n $a ]] || return 1
+  if [[ $(jq -r '.fullscreen' <<<"$win") != 0 ]]; then
+    hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen({ action = \"unset\", window = \"address:$a\" }))" >/dev/null
+    sleep 0.2; win=$(hyprctl clients -j | jq -c --arg a "$a" '.[] | select(.address == $a)')
+  fi
+  read -r fl x y w h < <(jq -r '"\(if .floating then 1 else 0 end) \(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"' <<<"$win")
+  if [[ ! -f $BAR_OFF ]]; then omarchy-toggle-bar on >/dev/null 2>&1 && bar=1; fi
+  echo "$a $fl $x $y $w $h $bar" >"$SPAN_FILE"
+  (( fl )) || hyprctl eval "hl.dispatch(hl.dsp.window.float({ action = \"set\", window = \"address:$a\" }))" >/dev/null
+  sleep 0.3   # the bar has to give up its edge first
+  span_fit "$a"
+}
+span_off() {
+  [[ -f $SPAN_FILE ]] || return 0
+  local a fl x y w h bar
+  read -r a fl x y w h bar <"$SPAN_FILE"
+  rm -f "$SPAN_FILE"
+  [[ $bar == 1 ]] && omarchy-toggle-bar off >/dev/null 2>&1
+  hyprctl clients -j | jq -e --arg a "$a" 'any(.[]; .address == $a)' >/dev/null || return 0
+  if [[ $fl == 1 ]]; then
+    hyprctl eval "hl.dispatch(hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$a\" })) hl.dispatch(hl.dsp.window.move({ x = $x, y = $y, window = \"address:$a\" }))" >/dev/null
+  else
+    hyprctl eval "hl.dispatch(hl.dsp.window.float({ action = \"unset\", window = \"address:$a\" }))" >/dev/null
+  fi
+}
+# After a screen change: fit the spread window again, or clear the mode when the
+# window is gone or the screens no longer adjoin.
+span_refit() {
+  [[ -f $SPAN_FILE ]] || return 0
+  local a; read -r a _ <"$SPAN_FILE"
+  if hyprctl clients -j | jq -e --arg a "$a" 'any(.[]; .address == $a)' >/dev/null && [[ -n $(span_box) ]]; then
+    sleep 0.3; span_fit "$a"
+  else
+    span_off
+  fi
+}
+
 # A Hyprland config reload restores the configured monitor settings; then apply
 # the current orientation again.
 watch_reloads() {
@@ -437,6 +511,8 @@ watch_reloads() {
     elif [[ $ev == "fullscreen>>0" || $ev == openwindow* || $ev == movewindowv2* || $ev == changefloatingmode* ]]; then
       sleep 0.2
       rescue_offscreen
+    elif [[ $ev == closewindow* && -f $SPAN_FILE ]]; then
+      [[ $(cut -d' ' -f1 "$SPAN_FILE") == "0x${ev#closewindow>>}" ]] && span_off
     fi
   done
 }
@@ -560,6 +636,14 @@ case "${1:-status}" in
     apply "$o"
     ;;
   rescue) rescue_offscreen "${2:-}" ;;
+  span)
+    case "${2:-toggle}" in
+      on) span_on ;;
+      off) span_off ;;
+      toggle) if [[ -f $SPAN_FILE ]]; then span_off; else span_on; fi ;;
+      status) [[ -f $SPAN_FILE ]] && echo on || echo off ;;
+      *) echo "usage: yogabook-rotate span [on|off|toggle|status]" >&2; exit 2 ;;
+    esac ;;
   status)
     echo "orientation: $(cat "$CURRENT_FILE" 2>/dev/null || echo unknown)"
     echo "sensor: $(sensor_orientation || echo unknown)"
@@ -567,5 +651,5 @@ case "${1:-status}" in
     echo "yoga mode: $(yoga_setting) (now $([[ $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) == 1 ]] && echo on || echo off), hinge $(cat "$HINGE_FILE" 2>/dev/null || echo ?) degrees)"
     echo "keyboard: $(kb_position) (applied: $(cat "$DOCK_APPLIED_FILE" 2>/dev/null || echo ?)) [0=off 1=top 2=bottom; 0osk/0pad/0top/0bot = on-screen keyboard and touchpad]"
     ;;
-  *) sed -n '2,28p' "$0"; exit 1 ;;
+  *) sed -n '2,32p' "$0"; exit 1 ;;
 esac

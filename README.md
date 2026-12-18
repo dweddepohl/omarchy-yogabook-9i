@@ -98,6 +98,7 @@ Rotation lock, the touchpad and the on-screen keyboard on keys, in `~/.config/hy
 o.bind("SUPER + SHIFT + ALT + R", "Toggle rotation lock", "yogabook-rotate lock toggle")
 o.bind("SUPER + SHIFT + ALT + T", "Toggle virtual touchpad", "yogabook-osk touch")
 o.bind("SUPER + SHIFT + ALT + K", "Toggle on-screen keyboard", "yogabook-osk keys")
+o.bind("SUPER + SHIFT + ALT + S", "Spread window over both screens", "yogabook-rotate span toggle")
 ```
 
 T and K each add or remove their part on the bottom screen: both together is the full
@@ -114,6 +115,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | Touchpad area, button strip height | `/etc/yogabook-touchpad.conf`, then `sudo systemctl restart yogabook-touchpad` |
 | Rotation | `yogabook-rotate status`, `yogabook-rotate lock on\|off\|toggle` |
 | Yoga mode (top screen mirrors the bottom one, upside down) | `yogabook-rotate yoga on\|off\|auto\|toggle\|status` |
+| One window over both screens (full height upright, full width in book mode) | `yogabook-rotate span on\|off\|toggle\|status` |
 
 ## How it works
 
