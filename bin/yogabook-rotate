@@ -400,16 +400,22 @@ layer_rules() {
 # screen of its workspace. That happens when a screen loses its own place (Yoga
 # mode: the top one mirrors the bottom one) and a window then jumps back to its old
 # position, for instance on leaving fullscreen.
+# With "gone": only windows of which nothing is visible any more (for the daemon's
+# regular check: a window you slide half over the edge yourself stays put).
 rescue_offscreen() {
-  local boxes addrs a cmds=""
+  local boxes addrs a cmds="" gone=0
+  [[ ${1:-} == gone ]] && gone=1
   boxes=$(hyprctl monitors -j | jq -c '[.[] | select(.disabled == false and (.mirrorOf == "none" or .mirrorOf == null))
     | (if (.transform % 2) == 1 then {w: (.height / .scale), h: (.width / .scale)} else {w: (.width / .scale), h: (.height / .scale)} end) as $s
     | {x: .x, y: .y, w: $s.w, h: $s.h}]') || return
   [[ -n $boxes && $boxes != "[]" ]] || return
-  addrs=$(hyprctl clients -j | jq -r --argjson m "$boxes" '.[]
+  addrs=$(hyprctl clients -j | jq -r --argjson m "$boxes" --argjson gone "$gone" '.[]
     | select(.mapped and .floating and .fullscreen == 0 and .workspace.id > 0)
-    | (.at[0] + .size[0] / 2) as $cx | (.at[1] + .size[1] / 2) as $cy
-    | select([$m[] | select($cx >= .x and $cx < .x + .w and $cy >= .y and $cy < .y + .h)] | length == 0)
+    | .at[0] as $x | .at[1] as $y | .size[0] as $w | .size[1] as $h
+    | ($x + $w / 2) as $cx | ($y + $h / 2) as $cy
+    | select([$m[] | select(if $gone == 1
+          then $x < .x + .w and $x + $w > .x and $y < .y + .h and $y + $h > .y
+          else $cx >= .x and $cx < .x + .w and $cy >= .y and $cy < .y + .h end)] | length == 0)
     | .address')
   for a in $addrs; do
     cmds+="hl.dispatch(hl.dsp.window.center({ window = \"address:$a\" })) "
@@ -428,7 +434,7 @@ watch_reloads() {
       sleep 0.5
       layer_rules
       [[ -f $CURRENT_FILE ]] && apply "$(cat "$CURRENT_FILE")"
-    elif [[ $ev == "fullscreen>>0" ]]; then
+    elif [[ $ev == "fullscreen>>0" || $ev == openwindow* || $ev == movewindowv2* || $ev == changefloatingmode* ]]; then
       sleep 0.2
       rescue_offscreen
     fi
@@ -461,6 +467,7 @@ daemon() {
   # On exit, stop everything this script started (socat in the watcher too).
   trap 'kill $sensor_pid 2>/dev/null; pkill -P $watcher_pid 2>/dev/null; kill $watcher_pid 2>/dev/null; pkill -P $osk_pid 2>/dev/null; kill $osk_pid 2>/dev/null' EXIT
   trap 'exit 0' TERM INT
+  local ticks=0
 
   while true; do
     exec {sensor}< <(exec stdbuf -oL monitor-sensor --accel 2>/dev/null)
@@ -497,6 +504,8 @@ daemon() {
           [[ -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
           apply "$o"
         fi
+        # A window that is nowhere in view any more (however it got there): back.
+        (( ++ticks % 5 == 0 )) && rescue_offscreen gone
         # No new change for SETTLE seconds: rotate now.
         if [[ -n $pending ]]; then
           if [[ ! -f $LOCK_FILE && $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) != 1 && $pending != "$(cat "$CURRENT_FILE" 2>/dev/null)" ]]; then
@@ -550,7 +559,7 @@ case "${1:-status}" in
     [[ -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
     apply "$o"
     ;;
-  rescue) rescue_offscreen ;;
+  rescue) rescue_offscreen "${2:-}" ;;
   status)
     echo "orientation: $(cat "$CURRENT_FILE" 2>/dev/null || echo unknown)"
     echo "sensor: $(sensor_orientation || echo unknown)"
