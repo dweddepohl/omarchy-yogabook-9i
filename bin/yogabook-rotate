@@ -480,6 +480,7 @@ span_off() {
   rm -f "$SPAN_FILE"
   [[ $bar == 1 ]] && omarchy-toggle-bar off >/dev/null 2>&1
   hyprctl clients -j | jq -e --arg a "$a" 'any(.[]; .address == $a)' >/dev/null || return 0
+  hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, window = \"address:$a\" }))" >/dev/null
   if [[ $fl == 1 ]]; then
     hyprctl eval "hl.dispatch(hl.dsp.window.resize({ x = $w, y = $h, window = \"address:$a\" })) hl.dispatch(hl.dsp.window.move({ x = $x, y = $y, window = \"address:$a\" }))" >/dev/null
   else
@@ -488,6 +489,16 @@ span_off() {
 }
 # After a screen change: fit the spread window again, or clear the mode when the
 # window is gone or the screens no longer adjoin.
+# When the spread window asks for fullscreen itself (a video's button), Hyprland
+# would put it on one screen. Instead the window stays over both screens and the
+# app is only told that it is fullscreen.
+span_fullscreen() {
+  [[ -f $SPAN_FILE ]] || return 0
+  local a; read -r a _ <"$SPAN_FILE"
+  [[ $(hyprctl clients -j | jq -r --arg a "$a" '.[] | select(.address == $a) | .fullscreen') =~ ^[12]$ ]] || return 0
+  hyprctl eval "hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 2, window = \"address:$a\" }))" >/dev/null
+  sleep 0.2; span_fit "$a"
+}
 span_refit() {
   [[ -f $SPAN_FILE ]] || return 0
   local a; read -r a _ <"$SPAN_FILE"
@@ -511,6 +522,8 @@ watch_reloads() {
     elif [[ $ev == "fullscreen>>0" || $ev == openwindow* || $ev == movewindowv2* || $ev == changefloatingmode* ]]; then
       sleep 0.2
       rescue_offscreen
+    elif [[ $ev == "fullscreen>>1" && -f $SPAN_FILE ]]; then
+      span_fullscreen
     elif [[ $ev == closewindow* && -f $SPAN_FILE ]]; then
       [[ $(cut -d' ' -f1 "$SPAN_FILE") == "0x${ev#closewindow>>}" ]] && span_off
     fi
