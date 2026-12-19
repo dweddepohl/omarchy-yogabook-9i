@@ -140,7 +140,44 @@ OSK_ENABLED=/var/lib/yogabook/osk-enabled        # the switch (yogabook-osk on|o
 OSK_SUSPENDED="$STATE_DIR/osk-suspended"        # turned off by rotating: back in laptop orientation
 VIRTUAL_TOUCHPAD=yoga-book-virtual-touchpad
 TOUCHPAD_DISABLED="$HOME/.local/state/omarchy/toggles/hypr/touchpad-disabled-name"
-TOUCHPAD_PARK="3000x0"   # away from eDP-1 (1440 wide): the pointer cannot get there
+TOUCHPAD_PARK=""   # where the parked bottom screen goes: clear of every monitor (see park_pos)
+MONITOR_SETTINGS="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/monitors/settings"
+
+# Where the laptop pair sits among other monitors is up to Omarchy's display
+# layout (the Display panel saves it in monitors/settings), not this script,
+# which only arranges the two screens within the pair. Prints the pair's top
+# left corner as "X Y": from the saved layout, else where the pair is now,
+# else 0 0.
+pair_origin() {
+  local saved="" name id pos
+  for name in eDP-1 eDP-2; do
+    id=$(omarchy-hyprland-monitor-identity "$name" 2>/dev/null)
+    pos=$(awk -F'\t' -v id="$id" '$NF == id { print $2 }' "$MONITOR_SETTINGS" 2>/dev/null)
+    [[ $pos =~ ^(-?[0-9]+)x(-?[0-9]+)$ ]] && saved+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"$'\n'
+  done
+  if [[ -z $saved ]]; then
+    saved=$(hyprctl monitors -j | jq -r --arg park "${TOUCHPAD_PARK:-none}" \
+      '.[] | select(.name == "eDP-1" or .name == "eDP-2") | select("\(.x)x\(.y)" != $park) | "\(.x) \(.y)"')
+  fi
+  awk 'NF == 2 { if (!n++ || $1 < x) x = $1; if (n == 1 || $2 < y) y = $2 } END { print x + 0, y + 0 }' <<<"$saved"
+}
+
+# "AxB" shifted by dx, dy.
+shift_pos() {
+  local x=${1%x*} y=${1#*x}
+  echo "$((x + $2))x$((y + $3))"
+}
+
+# A place for the parked bottom screen, right of everything there is (the pair
+# at $1 $2 included), with room in between: the pointer cannot get there.
+park_pos() {
+  local right
+  right=$(hyprctl monitors -j | jq --argjson ox "$1" --argjson span "$((2 * H))" '
+    [.[] | select(.name != "eDP-1" and .name != "eDP-2")
+         | .x + ((if (.transform % 2) == 1 then .height else .width end) / .scale | ceil)]
+    + [$ox + $span] | max')
+  echo "$((right + 1560))x$2"
+}
 
 OSK_MODE=/var/lib/yogabook/osk-mode                # touchpad | top | bottom | pad[-left|-right|@x,y]
 PAD_TAB="${XDG_RUNTIME_DIR:-/tmp}/yogabook-pad-tab" # folded-away touchpad: where it was (pad-right, pad@x,y)
@@ -272,6 +309,10 @@ apply() {
   else
     read -r t1 p1 t2 p2 ti < <(layout "$o") || return 1
   fi
+  local ox oy
+  read -r ox oy < <(pair_origin)
+  p1=$(shift_pos "$p1" "$ox" "$oy") p2=$(shift_pos "$p2" "$ox" "$oy")
+  TOUCHPAD_PARK=$(park_pos "$ox" "$oy")
 
   local bottom_monitor bottom_on=true reserved=0 blackout="off"
   (( kb == 2 )) && reserved=$STRIP_COVERED && blackout="strip $STRIP_COVERED"
