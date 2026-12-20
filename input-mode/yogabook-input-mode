@@ -3,7 +3,10 @@
 
 Writes "touch" or "keys" to /run/yogabook/input-mode, only when it changes:
 
-  touch   a finger or the pen on (or, for the pen, just above) one of the screens
+  touch   a finger or the pen on (or, for the pen, just above) one of the screens.
+          A finger counts when it is lifted, not when it lands: the shell grows
+          for touch, and a tap must end in the layout it was aimed at. The pen
+          counts as soon as it hovers, before it taps.
   keys    a key pressed on a physical keyboard (Bluetooth or USB)
 
 The on-screen keyboard is the touch controller typing (17ef:6161), and the
@@ -15,6 +18,7 @@ import glob
 import os
 import select
 import sys
+import time
 
 import evdev
 from evdev import ecodes as e
@@ -24,6 +28,7 @@ BUS_I8042, BUS_VIRTUAL = 0x11, 0x06
 # The touch controller's own keyboard and the virtual devices of yogabook-touchpad.
 OWN = {(0x17EF, 0x6161), (0x17EF, 0x6162), (0x17EF, 0x6163)}
 PEN_TOOLS = {e.BTN_TOOL_PEN, e.BTN_TOOL_RUBBER}
+LIFT_DELAY = 0.12   # s after a finger is lifted
 
 
 def kind(dev):
@@ -49,6 +54,7 @@ def write(mode):
 def main():
     devices = {}   # path -> (device, kind)
     mode = None
+    touch_at = None   # when a lifted finger turns the mode to touch
     poller = select.poll()
 
     def drop(path):
@@ -90,7 +96,16 @@ def main():
             scan()
             last_scan = now
         by_fd = {dev.fd: (path, dev, k) for path, (dev, k) in devices.items()}
-        for fd, _ in poller.poll(3000):
+        wait = 3000
+        if touch_at is not None:
+            wait = max(0, min(wait, int((touch_at - time.monotonic()) * 1000) + 1))
+        ready = poller.poll(wait)
+        if touch_at is not None and time.monotonic() >= touch_at:
+            touch_at = None
+            if mode != "touch":
+                mode = "touch"
+                write(mode)
+        for fd, _ in ready:
             if fd not in by_fd:
                 continue
             path, dev, k = by_fd[fd]
@@ -101,16 +116,27 @@ def main():
             except OSError:
                 drop(path)
                 continue
+            pen = k == "touch" and bool(PEN_TOOLS & set(dev.capabilities().get(e.EV_KEY, [])))
             for ev in events:
-                if ev.type != e.EV_KEY or ev.value != 1:
+                if ev.type != e.EV_KEY:
+                    continue
+                if k == "touch" and not pen:
+                    # A finger: on the lift, and a moment later, so the shell has
+                    # finished the tap before it changes size.
+                    if ev.code == e.BTN_TOUCH and ev.value == 0 and mode != "touch":
+                        touch_at = time.monotonic() + LIFT_DELAY
+                    continue
+                if ev.value != 1:
                     continue
                 if k == "touch":
                     hit = ev.code == e.BTN_TOUCH or ev.code in PEN_TOOLS
                 else:
                     hit = ev.code < e.BTN_MISC
-                if hit and mode != k:
-                    mode = k
-                    write(mode)
+                if hit:
+                    touch_at = None
+                    if mode != k:
+                        mode = k
+                        write(mode)
 
 
 if __name__ == "__main__":
