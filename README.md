@@ -31,10 +31,17 @@ worked out from USB captures; no firmware is changed.
   skips the keys
 - or **the touchpad alone**: the rest of the bottom screen stays an ordinary screen for
   windows, finger and pen. Buttons beside the touchpad add the keyboard or put the
-  touchpad away. In the middle windows stay above it; in a bottom corner (handy for a
-  thumb with the laptop upright) or dragged anywhere with its drag button it lies
-  see-through over the windows, and the pointer clicks straight through it. One button
-  folds it away to a small tab on the screen edge that brings it back
+  touchpad away. In a bottom corner (handy for a thumb with the laptop upright) or
+  dragged anywhere with its drag button it lies see-through over the windows, and the
+  pointer clicks straight through it. One button folds it away to a small tab on the
+  screen edge that brings it back
+- **a pull tab** on the keyboard at the bottom: pull it down and the keyboard slides
+  away, pull it up and the touchpad comes in under it (the full layout). There a grip
+  above the top row of keys pulls it back down to the keyboard alone, and a button
+  beside the touchpad does the same. With the keyboard away, the keyboard tab at the
+  bottom edge pulls it up again
+- **dictation buttons**: two buttons at the foot of the screen, no keyboard. The left
+  one sends `XF86Launch4` (bind it to start and stop dictation), the right one is Enter
 - the on-screen keyboard goes away while the laptop is turned (book mode, upside down)
   and comes back when it is upright again
 - dims to faint outlines after 30 s (OLED burn-in); the touch that wakes it types nothing
@@ -122,7 +129,7 @@ Uninstall: `./uninstall.sh` (packages and `/etc/yogabook-touchpad.conf` stay).
 | Part | Where | What it does |
 |---|---|---|
 | `yogabook-touchpad` | `touchpad/`, root service | Reads the bottom touchscreen (or the controller's touchpad report), creates the virtual touchpad with uinput, drives the controller over its serial port: touchpad and keyboard modes, haptics, keep-alive, re-init after suspend. In keyboard mode it passes the controller's keyboard through a virtual one (sticky modifiers) and tells the overlay which keys are touched. Runs without capabilities. |
-| `yogabook-input-mode` | `input-mode/`, root service | Publishes whether the last input was touch (finger or pen) or a key on a physical keyboard (which device spoke, never what it said). With it the bottom screen shows a small keyboard tab while an app has a text field active (asked from fcitx5) and you work by touch or pen; a tap puts the keys on the screen. |
+| `yogabook-input-mode` | `input-mode/`, root service | Publishes whether the last input was touch (finger or pen) or a key on a physical keyboard (which device spoke, never what it said). With it the bottom screen shows a small keyboard tab while an app has a text field active (asked from fcitx5) and you work by touch or pen; pull it up and the keys come with it. |
 | `yb9-report80` | `haptics/hid-bpf/` | A HID-BPF fixup that declares the controller's undocumented touchpad report, so the kernel passes it on. Loaded at boot and whenever the device reappears. |
 | libinput quirks | `onscreen-kbd/` | With the keyboard off, the laptop is in tablet mode and libinput would switch off the controller's keyboard and the virtual touchpad. |
 | `daan.yogabook` | `plugins/`, bar widget | The settings panel. |

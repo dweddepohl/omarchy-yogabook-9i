@@ -261,6 +261,25 @@ OSK_MODE_FILE = "/var/lib/yogabook/osk-mode"      # touchpad | top | bottom | pa
 # /run/user: ProtectHome hides that from the service.)
 PAD_HOLD = "/var/lib/yogabook/pad-hold"         # 1 = held (user-writable)
 PAD_HOLD_MAX = 30
+# Voice buttons (mode "voice"): no touchpad, only two buttons at the foot of the
+# screen, for dictation without a keyboard: the left one starts and stops dictation
+# (KEY_PROG4, which Hyprland binds as XF86Launch4), the right one is Enter. They are
+# the controller's two click buttons, so they click under the finger.
+VOICE_KEYBOARD_NAME = "Yoga Book Voice Buttons"
+VOICE_KEYS = (e.KEY_PROG4, e.KEY_ENTER)         # left button, right button
+# The two buttons side by side, 2 x 360 by 200 panel px, in the middle of the edge
+# that is the foot of the screen as the laptop is held (mode "voice", or
+# "voice@<orientation>" which yogabook-rotate writes when the laptop is turned).
+# Per orientation: the frame, then the rect of the button on the viewer's left
+# (dictation) and of the one on the right (Enter), all x0, y0, x1, y1 in panel px.
+VOICE_PADS = {
+    "normal":    ((1080, 1600, 1799, 1799), (1080, 1600, 1439, 1799), (1440, 1600, 1799, 1799)),
+    "bottom-up": ((1080, 0, 1799, 199),     (1440, 0, 1799, 199),     (1080, 0, 1439, 199)),
+    # Left side up: the panel's right edge is the foot, its bottom the viewer's left.
+    "left-up":   ((2680, 540, 2879, 1259),  (2680, 900, 2879, 1259),  (2680, 540, 2879, 899)),
+    "right-up":  ((0, 540, 199, 1259),      (0, 540, 199, 899),       (0, 900, 199, 1259)),
+}
+VOICE_MODE = re.compile(r"voice(?:@(left-up|right-up|bottom-up))?")
 PAD_AT = re.compile(r"pad@(0(?:\.\d+)?|1(?:\.0+)?),(0(?:\.\d+)?|1(?:\.0+)?)")   # dragged: top left as fractions
 OSK_STATE = "/run/yogabook/osk"                   # what is up, for the overlay (see set_osk_state)
 OSK_KEYS = "/run/yogabook/osk-keys"               # touched / held keys and Caps Lock, for the overlay
@@ -355,10 +374,15 @@ def find_mcu_nodes(src):
 
 
 class McuBridge(Bridge):
+    VOICE = False
+
     def __init__(self, src, conf, hidraw, tty):
         super().__init__(src, conf)
         self.level = read_level(int(conf["HAPTICS"]))
         self.level_mtime = level_mtime()
+        self.voice = self.VOICE   # the click buttons are dictation keys, not mouse buttons
+        self.voice_ui = None      # the keyboard the voice buttons type on, made when first wanted
+        self.voice_down = 0       # button bits now down as voice keys
         with open(os.path.join(hidraw, "device", "report_descriptor"), "rb") as f:
             if REPORT80_SIG not in f.read():
                 self.ui.close()
@@ -386,8 +410,9 @@ class McuBridge(Bridge):
         # a flag byte, noteToolRect and, only when one is set, touchableRect1 and 2. The
         # last four stay ordinary touchscreen (finger and pen) next to the touchpad.
         note, tool, t1, t2 = self.passthrough(fx0, fy0, fx1, fy1)
-        rects = (bytes([0x31]) + px_rect(fx0, fy0, fx1, fy1) + px_rect(fx0, by0, xm - 1, fy1)
-                 + px_rect(xm, by0, fx1, fy1) + note + b"\x04" + tool)
+        left, right = self.button_rects(fx0, fy0, fx1, fy1, by0, xm)
+        rects = (bytes([0x31]) + px_rect(fx0, fy0, fx1, fy1) + px_rect(*left)
+                 + px_rect(*right) + note + b"\x04" + tool)
         if any(t1 + t2):
             rects += t1 + t2
         self.rects = oskp(rects)
@@ -510,10 +535,40 @@ class McuBridge(Bridge):
             self.pos[out] = (x, y)
         buttons = d[31] & 0x06
         if buttons != self.buttons:
-            self.ui.write(e.EV_KEY, e.BTN_LEFT, 1 if buttons & 0x02 else 0)
-            self.ui.write(e.EV_KEY, e.BTN_RIGHT, 1 if buttons & 0x04 else 0)
-            self.buttons = buttons
+            self.set_buttons(buttons)
         self.emit_sync()
+
+    def button_rects(self, fx0, fy0, fx1, fy1, by0, xm):
+        """The left and the right click button: the two halves of the strip at the foot."""
+        return (fx0, by0, xm - 1, fy1), (xm, by0, fx1, fy1)
+
+    def voice_keyboard(self):
+        if self.voice_ui is None:
+            try:
+                self.voice_ui = UInput({e.EV_KEY: list(VOICE_KEYS)}, name=VOICE_KEYBOARD_NAME,
+                                       vendor=0x17EF, product=0x6163, version=1, bustype=e.BUS_USB)
+            except OSError as err:
+                log(f"voice buttons: {err}")
+                self.voice_ui = False
+        return self.voice_ui or None
+
+    def set_buttons(self, buttons):
+        """The two click buttons: mouse buttons, or the dictation keys in voice mode.
+        A button goes up the way it went down, also when the mode changed meanwhile."""
+        voice = self.voice_keyboard() if self.voice else None
+        for bit, btn, key in ((0x02, e.BTN_LEFT, VOICE_KEYS[0]), (0x04, e.BTN_RIGHT, VOICE_KEYS[1])):
+            now, was = buttons & bit, self.buttons & bit
+            if now == was:
+                continue
+            if self.voice_down & bit or (now and voice):
+                if self.voice_ui:
+                    self.voice_ui.write(e.EV_KEY, key, 1 if now else 0)
+                    self.voice_ui.syn()
+                    log(f"voice button {'left' if bit == 0x02 else 'right'} {'down' if now else 'up'}")
+                self.voice_down = (self.voice_down | bit) if now else (self.voice_down & ~bit)
+            else:
+                self.ui.write(e.EV_KEY, btn, 1 if now else 0)
+        self.buttons = buttons
 
     def emit_sync(self):
         n = len(self.pos)
@@ -534,8 +589,7 @@ class McuBridge(Bridge):
             self.ui.write(e.EV_ABS, e.ABS_MT_TRACKING_ID, -1)
         self.active.clear(); self.pos.clear(); self.ignored.clear()
         if self.buttons:
-            self.ui.write(e.EV_KEY, e.BTN_LEFT, 0); self.ui.write(e.EV_KEY, e.BTN_RIGHT, 0)
-            self.buttons = 0
+            self.set_buttons(0)
         self.emit_sync()
 
     def close(self):
@@ -548,6 +602,8 @@ class McuBridge(Bridge):
             self.release_all()
         except OSError:
             pass
+        if self.voice_ui:
+            self.voice_ui.close()
         for fd in (self.hid, self.tty):
             try:
                 os.close(fd)
@@ -596,7 +652,8 @@ def osk_mode():
             mode = f.read().strip()
     except OSError:
         mode = ""
-    if mode in ("touchpad", "top", "bottom", "pad", "pad-left", "pad-right") or PAD_AT.fullmatch(mode):
+    if (mode in ("touchpad", "top", "bottom", "pad", "pad-left", "pad-right") or PAD_AT.fullmatch(mode)
+            or VOICE_MODE.fullmatch(mode)):
         return mode
     return "touchpad"
 
@@ -612,7 +669,8 @@ HOLD_OSK_STATE = False     # switching between two on-screen layouts: skip the "
 
 def set_osk_state(on):
     """0 = off, 1 = keyboard at the top, 2 = keyboard with the haptic touchpad under it,
-    3 = keyboard at the bottom (the end nearest the user), 4 = the touchpad alone."""
+    3 = keyboard at the bottom (the end nearest the user), 4 = the touchpad alone,
+    5 = the two voice buttons."""
     if not on and HOLD_OSK_STATE:
         return          # the next layout writes its own state: no flicker of "nothing"
     try:
@@ -678,6 +736,8 @@ class KeyFeedback:
         self.swallowed = set()
         self.settings = 0          # bumped when the settings key is tapped
         self.hide = 0              # bumped when the "keyboard away" button is tapped
+        self.nopad = 0             # bumped when the "touchpad away" button is tapped
+        self.grip = None           # panel px the grip above the keys is pulled down, or None
         self.hide_at = 0.0
         self.dev = self.ui = None
         self.written = None
@@ -729,6 +789,9 @@ class KeyFeedback:
                 self.emit(code, 2)
             return
         (self.phys.add if value else self.phys.discard)(code)
+        if code == e.KEY_RIGHTALT:                      # never sticky: down while held, no more
+            self.emit(code, value)
+            return
         if code in MODIFIERS:
             if value:
                 self.tap[code] = True
@@ -826,6 +889,18 @@ class KeyFeedback:
             self.hide += 1
             self.write()
 
+    def grip_pull(self, px):
+        self.grip = px
+        self.write()
+
+    def pad_off_tap(self):
+        """The button under it: touchpad away, the keyboard stays."""
+        now = time.monotonic()
+        if now - self.hide_at > 0.5:
+            self.hide_at = now
+            self.nopad += 1
+            self.write()
+
     def activity(self):
         """The touchpad is in use: keeps the keyboard awake, or wakes it."""
         self.wake()
@@ -845,7 +920,7 @@ class KeyFeedback:
                 "latched": [] if off else sorted(key_name(m) for m, st in self.sticky.items() if st == "latched"),
                 "locked": [] if off else sorted(key_name(m) for m, st in self.sticky.items() if st == "locked"),
                 "caps": self.caps, "idle": self.idle and not off, "settings": self.settings,
-                "hide": self.hide}
+                "hide": self.hide, "nopad": self.nopad, "grip": None if off else self.grip}
         if data == self.written:
             return
         self.written = data
@@ -1028,6 +1103,10 @@ OSK_PAD = {"LEFT": 893 / 2880, "RIGHT": 1987 / 2880, "TOP": 1100 / 1800, "BOTTOM
 # "Keyboard away" button beside the touchpad's top right corner (the overlay draws it
 # at 2019,1100 120x120 px): a pass-through rect, so a tap there arrives as a touch.
 OSK_PAD_KEY = (2007, 1100, 2151, 1232)
+# "Touchpad away" under it (drawn at 2019,1244): the same pass-through rect runs on
+# over it, and the height of a tap tells the two apart.
+OSK_GRIP = (1140, 0, 1740, 60)          # the grip above the top row of keys, panel px
+OSK_PAD_OFF = (2007, 1233, 2151, 1376)
 
 
 class OskTouchpad(OskSerial, McuBridge):
@@ -1046,7 +1125,7 @@ class OskTouchpad(OskSerial, McuBridge):
 
     def passthrough(self, fx0, fy0, fx1, fy1):
         z = px_rect(0, 0, 0, 0)
-        return px_rect(*OSK_PAD_KEY), z, z, z
+        return px_rect(OSK_PAD_KEY[0], OSK_PAD_KEY[1], OSK_PAD_OFF[2], OSK_PAD_OFF[3]), z, z, z
 
     def start_mode(self):
         mcu_prepare(self, keyboard=True)
@@ -1066,10 +1145,62 @@ class OskTouchpad(OskSerial, McuBridge):
                 pass
             self.serial_frames()
         elif fd == self.src.fd:
-            # Everything but the button's rect is muted, so a new contact is a tap on it.
+            # A new contact in a button's rect is a tap on it. The strip above the top
+            # row of keys comes through as well (the overlay has a grip there), so
+            # where the contact is decides. A slot keeps its last place when the next
+            # contact lands on the same spot (the kernel sends no unchanged value), so
+            # places are remembered per slot.
+            if not hasattr(self, "btn_at"):
+                self.btn_at = {}; self.btn_slot = self.src.absinfo(e.ABS_MT_SLOT).value; self.btn_new = set()
+                self.grip_slot = None; self.grip_y0 = 0.0; self.grip_t = 0.0
+            self.grip_seen = time.monotonic()
             for ev in self.src.read():
-                if ev.type == e.EV_ABS and ev.code == e.ABS_MT_TRACKING_ID and ev.value >= 0:
-                    self.feedback.hide_tap()
+                if ev.type == e.EV_ABS and ev.code == e.ABS_MT_SLOT:
+                    self.btn_slot = ev.value
+                elif ev.type == e.EV_ABS and ev.code == e.ABS_MT_TRACKING_ID and ev.value >= 0:
+                    if self.grip_slot is None:      # while the grip is held nothing else counts
+                        self.btn_new.add(self.btn_slot)
+                elif ev.type == e.EV_ABS and ev.code == e.ABS_MT_TRACKING_ID:
+                    if self.btn_slot == self.grip_slot:      # let go of the grip
+                        self.grip_end()
+                elif ev.type == e.EV_ABS and ev.code in (e.ABS_MT_POSITION_X, e.ABS_MT_POSITION_Y):
+                    self.btn_at.setdefault(self.btn_slot, {})[ev.code] = ev.value
+                elif ev.type == e.EV_SYN and ev.code == e.SYN_REPORT:
+                    for slot in self.btn_new:
+                        at = self.btn_at.get(slot, {})
+                        px = []
+                        for code, size in ((e.ABS_MT_POSITION_X, PANEL_PX[0]), (e.ABS_MT_POSITION_Y, PANEL_PX[1])):
+                            info = self.src.absinfo(code)
+                            px.append(None if code not in at else (at[code] - info.min) / max(1, info.max - info.min) * size)
+                        x, y = px
+                        if x is None or y is None:
+                            continue
+                        if OSK_PAD_KEY[0] <= x <= OSK_PAD_KEY[2] and OSK_PAD_KEY[1] <= y <= OSK_PAD_KEY[3]:
+                            self.feedback.hide_tap()
+                        elif OSK_PAD_OFF[0] <= x <= OSK_PAD_OFF[2] and OSK_PAD_OFF[1] <= y <= OSK_PAD_OFF[3]:
+                            self.feedback.pad_off_tap()
+                        elif (self.grip_slot is None and OSK_GRIP[0] <= x <= OSK_GRIP[2]
+                              and OSK_GRIP[1] <= y <= OSK_GRIP[3]):
+                            # The grip above the keys: the touchscreen is ours here, so
+                            # the overlay hears from us how far it is pulled down.
+                            # The controller takes a finger that slides onto the keys
+                            # for itself, so its keyboard and touchpad go off for as
+                            # long as the grip is held: the whole panel reports then.
+                            self.grip_slot = slot; self.grip_y0 = y
+                            try:
+                                for f in MODE_OFF:
+                                    self.write(f, 0.01)
+                            except OSError as err:
+                                log(f"grip: {err}")
+                            self.feedback.grip_pull(0)
+                    self.btn_new.clear()
+                    if self.grip_slot is not None and time.monotonic() - self.grip_t >= 0.012:
+                        info = self.src.absinfo(e.ABS_MT_POSITION_Y)
+                        raw = self.btn_at.get(self.grip_slot, {}).get(e.ABS_MT_POSITION_Y)
+                        if raw is not None:
+                            y = (raw - info.min) / max(1, info.max - info.min) * PANEL_PX[1]
+                            self.grip_t = time.monotonic()
+                            self.feedback.grip_pull(max(0, int(y - self.grip_y0)))
         else:
             super().ready(fd)
             self.feedback.activity()
@@ -1078,8 +1209,22 @@ class OskTouchpad(OskSerial, McuBridge):
                 self.seen = collections.Counter(); self.samples = {}; self.seen_t = time.monotonic()
             self.seen["hidraw"] += 1
 
+    def grip_end(self):
+        """The grip is let go (or lost): the controller's keyboard and touchpad back on."""
+        pulled = self.feedback.grip
+        self.grip_slot = None
+        self.feedback.grip_pull(None)
+        log(f"grip: pulled {pulled} px")
+        try:
+            self.start_mode()
+        except OSError as err:
+            log(f"grip: {err}")
+
     def tick(self):
         super().tick()
+        # A grip whose finger is no longer reported (no lift seen) is let go.
+        if getattr(self, "grip_slot", None) is not None and time.monotonic() - self.grip_seen > 2.5:
+            self.grip_end()
         self.flush_seen()
         self.feedback.tick()
 
@@ -1137,6 +1282,29 @@ class PadAlone(McuBridge):
     def close(self):
         set_osk_state(0)
         super().close()
+
+
+class VoicePad(PadAlone):
+    """The two voice buttons: a touchpad frame that is all click buttons. A finger on
+    it lands on a button, so nothing moves and nothing clicks; the buttons type the
+    dictation keys. The rest of the bottom screen stays an ordinary touchscreen."""
+
+    VOICE = True
+
+    def __init__(self, src, conf, hidraw, tty, orientation="normal"):
+        (x0, y0, x1, y1), self.left_rect, self.right_rect = VOICE_PADS[orientation]
+        w, h = PANEL_PX
+        frame = {"LEFT": x0 / w, "RIGHT": (x1 + 1) / w, "TOP": y0 / h, "BOTTOM": (y1 + 1) / h,
+                 "BUTTON_HEIGHT": (y1 + 1 - y0) / h}      # all of it is buttons
+        super().__init__(src, dict(conf, **frame), hidraw, tty)
+        # Make the keyboard now: the compositor needs a moment to open a new device,
+        # and a key typed in that moment is lost (the first tap did nothing).
+        self.voice_keyboard()
+        set_osk_state(5)
+        log(f"voice buttons on ({orientation})")
+
+    def button_rects(self, fx0, fy0, fx1, fy1, by0, xm):
+        return self.left_rect, self.right_rect
 
 
 class OpenGesture:
@@ -1203,7 +1371,7 @@ class OpenGesture:
 
 
 def make_osk(conf, mode):
-    if mode.startswith("pad"):
+    if mode.startswith("pad") or mode.startswith("voice"):
         src = find_source()
         if src is None:
             raise OSError("bottom touchscreen not found")
@@ -1212,6 +1380,8 @@ def make_osk(conf, mode):
             src.close()
             raise OSError("controller nodes not found")
         try:
+            if mode.startswith("voice"):
+                return VoicePad(src, conf, hidraw, tty, VOICE_MODE.fullmatch(mode)[1] or "normal")
             side = mode[3:] if mode.startswith("pad@") else mode[4:] or "center"
             return PadAlone(src, conf, hidraw, tty, side=side)
         except (OSError, RuntimeError, termios.error):
@@ -1245,6 +1415,7 @@ def main():
     set_osk_state(False)
     mode = None                     # "touchpad", "osk:<placement>" or None
     gesture = None                  # OpenGesture while it can open the keyboard
+    drawn = False                   # switched off for a drag, the state file still says on
     gap = McuBridge.suspend_gap()
     while running:
         if McuBridge.suspend_gap() - gap > 1:      # slept, maybe with no bridge up
@@ -1254,9 +1425,14 @@ def main():
         want = "touchpad" if pos == 1 else "osk:" + osk_mode() if pos == 0 and osk_wanted() else None
         if want and want != "touchpad" and not want.startswith("osk:pad") and not os.path.exists(OSK_BLOB):
             want = None                 # no layout for the controller: no keyboard to show
-        held = bool(want and want.startswith("osk:pad") and pad_held())
+        # The touchpad, or the keyboard pulled down by its tab.
+        held = bool(want and want.startswith("osk:") and pad_held())
         if held:
             want = None                 # being dragged: off, but the overlay keeps drawing it
+        elif drawn and want is None:
+            set_osk_state(0)            # switched off during the drag: nothing left to draw
+        if not held:
+            drawn = False
         if bridge is not None and want != mode:
             global HOLD_OSK_STATE
             HOLD_OSK_STATE = held or bool(want and want.startswith("osk:") and mode.startswith("osk:"))
@@ -1265,6 +1441,7 @@ def main():
             finally:
                 HOLD_OSK_STATE = False
             bridge = None
+            drawn = held                # its "off" was skipped: the overlay still draws it
             log(f"{mode} off" + (" (held for a drag)" if held else ""))
             mode = None
         if bridge is None and want == "touchpad":

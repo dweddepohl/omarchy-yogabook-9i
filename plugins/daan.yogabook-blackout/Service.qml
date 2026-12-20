@@ -20,15 +20,11 @@ import qs.Commons as Commons
 //                            outline of the virtual touchpad area and, when k > 0,
 //                            dividers for the haptic left/right click buttons in
 //                            its bottom k px
-//   pad <x> <y> <w> <h> [k]  the touchpad alone, keyboard off the screen: a black strip
-//                            from y down on the Bottom layer (windows stay above it,
-//                            yogabook-rotate reserves the area) with the same outline
-//                            and two buttons beside it: keyboard on, touchpad off
 //   corner <left|right> <x> <y> <w> <h> [k]
 //                            the touchpad alone over the windows (nothing reserved): in
 //                            a bottom corner or where it was dragged; left/right is the
 //                            screen half it sits in. Buttons by it: fold away to a tab,
-//                            drag, the other corner, keyboard on, touchpad off
+//                            drag, keyboard on, touchpad off
 //   tab <left|right> <x> <y> <w> <h> [k]
 //                            that touchpad folded away: a small tab on that edge, level
 //                            with it, that brings it back
@@ -50,6 +46,34 @@ Item {
   property real dragY: 0
   property bool dragging: false
   onPadChanged: if (!dragging) { dragX = 0; dragY = 0 }
+
+  // The keyboard at the bottom, pulled down by its tab: how far it has slid off the
+  // screen. The service switches the keys off for the pull (the same hold file), so
+  // the finger types nothing when it gets to where they were.
+  property real kbOffset: 0
+  onOskStateChanged: { riseStop(); kbRising = false; kbBack.stop(); kbAway.stop(); kbOpen.stop(); kbHalf.stop(); kbGiveUp.stop(); kbOffset = 0 }
+  // Pulled up instead (kbOffset below zero): the keyboard rises to the top of the
+  // screen and the touchpad comes in under it, the full layout. It stays there until
+  // the service has switched; if that never comes, back down.
+  NumberAnimation {
+    id: kbOpen; target: root; property: "kbOffset"; duration: 200; easing.type: Easing.OutCubic
+    onFinished: { root.releasePad("touchpad"); kbGiveUp.restart() }
+  }
+  // And the way back: the full layout pulled down by the grip at the top of the
+  // screen (kbOffset above zero there). The keyboard sinks to the bottom, the
+  // touchpad leaves under it, and the keyboard alone is what stays.
+  NumberAnimation {
+    id: kbHalf; target: root; property: "kbOffset"; duration: 200; easing.type: Easing.OutCubic
+    onFinished: { root.releasePad("bottom"); kbGiveUp.restart() }
+  }
+  Timer { id: kbGiveUp; interval: 5000; onTriggered: if (root.kbOffset !== 0) kbBack.start() }
+  NumberAnimation { id: kbBack; target: root; property: "kbOffset"; to: 0; duration: 170; easing.type: Easing.OutCubic }
+  NumberAnimation {
+    id: kbAway; target: root; property: "kbOffset"; duration: 170; easing.type: Easing.OutCubic
+    // Off first, then the hold: the keys do not come back in between.
+    onFinished: Quickshell.execDetached(["sh", "-c", "\"$2\" off; echo 0 > \"$1\"", "sh", root.padHold,
+                                         Quickshell.env("HOME") + "/.local/bin/yogabook-osk"])
+  }
 
   // While a finger drags the pad the service switches it off (no haptics or touchpad
   // under the moving finger); the drawing stays. The hold file says so (1 = held).
@@ -123,8 +147,36 @@ Item {
   // Touchpad under the keys (panel px), as the service sets it up (Lenovo's layout).
   readonly property rect padPx: Qt.rect(893, 1100, 1987 - 893, 1800 - 1100)
   readonly property int padButtonsPx: 127
+  // The two voice buttons together (VOICE_PAD in the service).
+  readonly property rect voicePx: Qt.rect(1080, 1600, 720, 200)
   property int oskState: 0
-  readonly property bool atBottom: oskState === 3
+  readonly property bool atBottom: oskState === 3 || kbRising
+  // The keyboard being pulled up from the keyboard tab at the bottom edge while it
+  // is still off: drawn like the keyboard at the bottom, kbOffset from the whole band
+  // (out of sight) to 0 (up). Let go far enough and it is switched on there.
+  property bool kbRising: false
+  NumberAnimation {
+    id: kbRise; target: root; property: "kbOffset"; to: 0; duration: 200; easing.type: Easing.OutCubic
+    onFinished: {
+      Quickshell.execDetached(["sh", "-c", "\"$1\" mode bottom && \"$1\" on", "sh",
+                               Quickshell.env("HOME") + "/.local/bin/yogabook-osk"])
+      kbRiseGiveUp.restart()
+    }
+  }
+  NumberAnimation {
+    id: kbSink; target: root; property: "kbOffset"; duration: 200; easing.type: Easing.InCubic
+    onFinished: root.kbRising = false
+  }
+  // A tap on that tab: the keyboard peeks out and drops back, to say "pull me up".
+  SequentialAnimation {
+    id: kbHint
+    property real band: 0
+    NumberAnimation { target: root; property: "kbOffset"; to: kbHint.band - 70; duration: 160; easing.type: Easing.OutCubic }
+    NumberAnimation { target: root; property: "kbOffset"; to: kbHint.band; duration: 260; easing.type: Easing.OutBounce }
+    onFinished: root.kbRising = false
+  }
+  Timer { id: kbRiseGiveUp; interval: 6000; onTriggered: if (root.kbRising) { kbSink.to = kbHint.band; kbSink.start() } }
+  function riseStop() { kbRise.stop(); kbSink.stop(); kbHint.stop(); kbRiseGiveUp.stop() }
   readonly property bool oskActive: oskState >= 1 && oskState <= 3
   property var keys: []
   property var touchRects: []
@@ -145,6 +197,10 @@ Item {
   property bool idle: false
   property int settingsTaps: -1       // taps on the settings key: opens the daan.yogabook panel
   property int hideTaps: -1           // taps on the "keyboard away" button beside the touchpad
+  // Panel px the grip above the full layout is pulled down, -1 when not held. The
+  // service reads it: it holds the touchscreen there, so no pointer reaches the grip.
+  property real gripPull: -1
+  property int padOffTaps: -1         // ...and on the "touchpad away" button under it
 
   function touched(k) {
     var cx = k.x + k.w / 2, cy = k.y + k.h / 2
@@ -173,7 +229,11 @@ Item {
     onFileChanged: reload()
     onLoaded: {
       var n = parseInt(String(text()).trim(), 10)
-      root.oskState = (n >= 1 && n <= 4) ? n : 0
+      var was = root.oskState
+      root.oskState = (n >= 1 && n <= 5) ? n : 0
+      // The keys went away: back to the voice buttons if they were opened from
+      // there (yogabook-osk decides; it does nothing otherwise).
+      if (was >= 1 && was <= 3 && root.oskState === 0) root.osk(["voice-return"])
     }
     onLoadFailed: root.oskState = 0
   }
@@ -215,6 +275,12 @@ Item {
         var hides = +d.hide || 0
         if (root.hideTaps >= 0 && hides > root.hideTaps) root.keyboardAway()
         root.hideTaps = hides
+        // Keyboard + touchpad -> the keyboard alone, at the bottom: there it has the
+        // pull tab that brings the touchpad back.
+        var padOffs = +d.nopad || 0
+        if (root.padOffTaps >= 0 && padOffs > root.padOffTaps) root.osk(["mode", "bottom"])
+        root.padOffTaps = padOffs
+        root.gripPull = (typeof d.grip === "number") ? d.grip : -1
       } catch (e) {
         root.touchRects = []; root.heldKeys = []; root.latchedKeys = []; root.lockedKeys = []
       }
@@ -274,6 +340,7 @@ Item {
         bottomLeftRadius: index === 0 ? 12 : 0
         bottomRightRadius: index === 1 ? 12 : 0
         color: Qt.rgba(1, 1, 1, 0.10)
+
       }
     }
   }
@@ -411,64 +478,6 @@ Item {
         PadOutline { x: root.pad.x; y: root.pad.y }
       }
 
-      // Touchpad alone: black strip from the touchpad's top edge down, beneath windows.
-      PanelWindow {
-        screen: perScreen.modelData
-        visible: root.mode === "pad"
-        anchors { bottom: true; left: true; right: true }
-        implicitHeight: Math.max(1, perScreen.modelData.height - root.pad.y)
-        color: "black"
-        exclusionMode: ExclusionMode.Ignore
-        mask: Region { item: padButtons }
-        WlrLayershell.namespace: "yogabook-blackout"
-        // A fullscreen window ignores the reserved strip and covers the Bottom
-        // layer: the touchpad would work but not be seen. Then it goes over it.
-        // Asked from Hyprland itself (Quickshell's own workspace state is not
-        // filled in until a workspace event has passed).
-        id: padWindow
-        property bool underFullscreen: false
-        WlrLayershell.layer: underFullscreen ? WlrLayer.Overlay : WlrLayer.Bottom
-        Process {
-          id: fullscreenProbe
-          command: ["sh", "-c", "id=$(hyprctl monitors -j | jq -r --arg m \"$1\" '.[]|select(.name==$m).activeWorkspace.id'); hyprctl workspaces -j | jq -r --argjson i \"${id:-0}\" '.[]|select(.id==$i).hasfullscreen'", "probe", perScreen.modelData.name]
-          stdout: StdioCollector { onStreamFinished: padWindow.underFullscreen = text.trim() === "true" }
-        }
-        function probeFullscreen() { if (padWindow.visible) fullscreenProbe.running = true }
-        onVisibleChanged: probeFullscreen()
-        Component.onCompleted: probeFullscreen()
-        Connections {
-          target: Hyprland
-          function onRawEvent(event) {
-            if (["fullscreen", "workspace", "workspacev2", "focusedmon", "openwindow", "closewindow", "movewindow", "moveworkspace"].indexOf(event.name) >= 0)
-              padWindow.probeFullscreen()
-          }
-        }
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-        PadOutline { x: root.pad.x; y: 0 }
-
-        // Beside the touchpad's top right corner: add the keyboard, move the touchpad to
-        // the right corner, or put it away.
-        Row {
-          id: padButtons
-          x: root.pad.x + root.pad.width + 16
-          y: 0
-          spacing: 12
-          PadButton {
-            glyph: "\u{F0142}"     // md-chevron-right: to the bottom right corner
-            onTapped: root.osk(["mode", "pad-right"])
-          }
-          PadButton {
-            glyph: "\u{F030C}"     // md-keyboard
-            onTapped: root.osk(["mode", "touchpad"])
-          }
-          PadButton {
-            glyph: "\u{F0156}"     // md-close
-            onTapped: { root.mode = "off"; root.osk(["off"]) }   // away at once; the file follows
-          }
-        }
-      }
-
       // Touchpad on its own over the windows (a bottom corner, or wherever it was
       // dragged): they run on underneath. A transparent surface over the whole screen,
       // so the pad can sit anywhere. Only its buttons take input: for the cursor the
@@ -557,10 +566,6 @@ Item {
             }
           }
           PadButton {
-            glyph: "\u{F04E1}"     // md-swap-horizontal: the other bottom corner
-            onTapped: root.osk(["mode", cornerWindow.right ? "pad-left" : "pad-right"])
-          }
-          PadButton {
             glyph: "\u{F030C}"     // md-keyboard
             onTapped: root.osk(["mode", "touchpad"])
           }
@@ -622,14 +627,79 @@ Item {
         }
       }
 
+      // The voice buttons (state 5): one tab against the bottom edge with two buttons
+      // in it, where the service has them (voicePx, panel px). The touch controller
+      // takes the touches and clicks; this only draws. Left starts and stops
+      // dictation, right is Enter.
+      PanelWindow {
+        id: voiceWindow
+        screen: perScreen.modelData
+        visible: root.oskState === 5
+        // The service puts them at the edge that is the foot of the screen as the
+        // laptop is held, so here they are always at the bottom, in the middle.
+        readonly property real k: Math.max(perScreen.modelData.width, perScreen.modelData.height) / root.panelPx[0]
+        anchors { bottom: true; left: true }
+        margins.left: Math.round((perScreen.modelData.width - implicitWidth) / 2)
+        implicitWidth: Math.round(root.voicePx.width * k)
+        implicitHeight: Math.round(root.voicePx.height * k)
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.namespace: "yogabook-touchpad"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Rectangle {
+          // The tab: rounded at the top; the lower outline falls off the screen.
+          width: parent.width
+          height: parent.height + 20
+          color: Qt.rgba(0, 0, 0, 0.82)
+          border.width: 2
+          border.color: Qt.rgba(1, 1, 1, 0.22)
+          topLeftRadius: 22
+          topRightRadius: 22
+        }
+
+        Row {
+          id: voiceRow
+          readonly property int pad: 12
+          x: pad
+          y: pad
+          spacing: pad
+          Repeater {
+            model: 2
+            Rectangle {
+              required property int index
+              width: (voiceWindow.width - 3 * voiceRow.pad) / 2
+              height: voiceWindow.height - 2 * voiceRow.pad
+              radius: 14
+              color: Qt.rgba(1, 1, 1, 0.12)
+              border.width: 1
+              border.color: Qt.rgba(1, 1, 1, 0.28)
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: index === 0 ? "\u{F036C}" : "\u{F0311}"   // md-microphone, md-keyboard-return
+                color: Qt.rgba(1, 1, 1, 0.9)
+                font.family: Style.font.family
+                font.pixelSize: Math.round(parent.height * 0.45)
+              }
+            }
+          }
+        }
+      }
+
       // The keyboard tab (see tabWanted): against the bottom edge, in the middle, or
-      // to the left while the touchpad alone has the middle.
+      // to the left while the touchpad alone or the voice buttons have the middle.
       PanelWindow {
         id: keysTab
         screen: perScreen.modelData
-        visible: root.tabWanted && root.tabPossible
+        // Not with the laptop turned to portrait: the keys are fixed on the panel
+        // and go away again there (yogabook-rotate).
+        // Stays while it is being pulled, also when the text field lets go meanwhile.
+        visible: ((root.tabWanted && root.tabPossible) || keysTabArea.pressed || (root.kbRising && !root.oskActive)) && perScreen.modelData.width > perScreen.modelData.height
         anchors { bottom: true; left: true }
-        margins.left: Math.round(perScreen.modelData.width * (root.oskState === 4 ? 0.12 : 0.5) - implicitWidth / 2)
+        margins.left: Math.round(perScreen.modelData.width * (root.oskState >= 4 ? 0.12 : 0.5) - implicitWidth / 2)
         implicitWidth: 120
         implicitHeight: 40
         color: "transparent"
@@ -641,6 +711,7 @@ Item {
         Rectangle {
           // Taller than the window by the overhang: the lower outline falls off the screen.
           readonly property int overhang: 20
+          opacity: root.kbRising ? 0 : 1      // the rising keyboard brings its own tab
           width: parent.width
           height: parent.height + overhang
           color: Qt.rgba(0, 0, 0, keysTabArea.pressed ? 0.95 : 0.75)
@@ -661,7 +732,39 @@ Item {
           MouseArea {
             id: keysTabArea
             anchors.fill: parent
-            onClicked: { root.tabWanted = false; root.osk(["keys"]) }
+            preventStealing: true
+            // Pull the keyboard up by it; a tap only shows that it can be pulled.
+            readonly property real band: Math.round(root.keyboardPx * perScreen.modelData.width / root.panelPx[0])
+            property real startY: 0
+            property bool pulling: false
+            property real sampleY: 0
+            property real sampleT: 0
+            property real speed: 0
+            function sceneY(mouse) { return mapToItem(null, mouse.x, mouse.y).y }
+            onPressed: function(mouse) {
+              root.riseStop()
+              startY = sceneY(mouse); pulling = false
+              sampleY = startY; sampleT = Date.now(); speed = 0
+              kbHint.band = band
+              if (!root.kbRising) root.kbOffset = band
+            }
+            onPositionChanged: function(mouse) {
+              if (!pressed) return
+              var y = sceneY(mouse), now = Date.now(), up = startY - y
+              if (!pulling && up < 6) return
+              pulling = true
+              root.kbRising = true
+              root.kbOffset = Math.max(0, Math.min(band, band - up))
+              if (now - sampleT >= 25) { speed = (y - sampleY) / (now - sampleT); sampleY = y; sampleT = now }
+            }
+            onReleased: {
+              if (!pulling) { root.kbOffset = band; root.kbRising = true; kbHint.restart(); return }
+              pulling = false
+              var up = band - root.kbOffset
+              if (up > band * 0.3 || (up > 24 && Date.now() - sampleT < 150 && speed <= -0.6)) kbRise.start()
+              else { kbSink.to = band; kbSink.start() }
+            }
+            onCanceled: { pulling = false; if (root.kbRising) { kbSink.to = band; kbSink.start() } }
           }
         }
       }
@@ -679,11 +782,11 @@ Item {
       id: keysScreen
       required property var modelData
       readonly property real k: modelData.width / root.panelPx[0]
-      readonly property bool shown: root.oskActive && root.keys.length > 0
+      readonly property bool shown: (root.oskActive || root.kbRising) && root.keys.length > 0
 
       PanelWindow {
         screen: keysScreen.modelData
-        visible: keysScreen.shown && root.oskState !== 2
+        visible: keysScreen.shown && root.oskActive && root.oskState !== 2
         anchors { top: !root.atBottom; bottom: root.atBottom; left: true; right: true }
         implicitHeight: Math.round(root.keyboardPx * keysScreen.k)
         color: "transparent"
@@ -698,17 +801,36 @@ Item {
       PanelWindow {
         screen: keysScreen.modelData
         visible: keysScreen.shown
-        anchors { top: !root.atBottom; bottom: root.atBottom; left: true; right: true }
+        id: keysWindow
+        readonly property int band: Math.round(root.keyboardPx * keysScreen.k)
+        // The keyboard at the bottom, and the full layout being pulled down by its
+        // grip: the surface is the whole screen, see-through, and the sheet with the
+        // keys and the touchpad moves in it. The surface itself never changes size or
+        // place between the two layouts or during a drag: that would flicker.
+        readonly property bool lifting: root.atBottom || (root.oskState === 2 && root.kbOffset > 0)
+        // Whole screen: held by all four edges, the same in both layouts.
+        readonly property bool whole: root.oskState === 2 || lifting
+        anchors { top: true; bottom: whole; left: true; right: true }
         // Keyboard only: the band. With the touchpad: the whole screen (Lenovo-style).
-        implicitHeight: root.oskState === 2 ? keysScreen.modelData.height
-                                            : Math.round(root.keyboardPx * keysScreen.k)
-        color: "black"
+        implicitHeight: root.oskState === 2 || lifting ? keysScreen.modelData.height : band
+        color: lifting ? "transparent" : "black"
+        mask: lifting ? liftMask : null
+        Region { id: liftMask; item: sheet }
         exclusionMode: ExclusionMode.Ignore
         // Takes the touches the touchscreen still reports here, so they cannot reach
         // the bar or a window under the keys; the keys themselves are typed by the MCU.
         WlrLayershell.namespace: "yogabook-osk"
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Item {
+        id: sheet
+        width: parent.width
+        height: keysWindow.lifting ? keysScreen.modelData.height : parent.height
+        y: !keysWindow.lifting ? 0
+           : root.atBottom ? keysScreen.modelData.height - keysWindow.band + Math.round(root.kbOffset) : Math.round(root.kbOffset)
+
+        Rectangle { anchors.fill: parent; color: "black"; visible: keysWindow.lifting }
 
         Repeater {
           model: root.keys
@@ -752,11 +874,39 @@ Item {
           }
         }
 
+        // The grip of the full layout, in the strip above the top row of keys: the
+        // one place there the touch controller leaves alone. Pull it down and the
+        // keyboard sinks to the bottom, the touchpad leaves, the keyboard alone stays.
+        // Only drawn here: the service follows the finger (root.gripPull).
+        Rectangle {
+          id: topGrip
+          visible: root.oskState === 2
+          opacity: root.idle ? 0.5 : 1
+          width: 240
+          height: kbTab.grip
+          x: Math.round((parent.width - width) / 2)
+          // The same tab as on the keyboard alone: at rest its foot shows in the
+          // strip, pulled down it stands on the keyboard's top edge.
+          y: Math.max(-kbTab.grip, kbTab.topGap - kbTab.grip - Math.round(root.kbOffset))
+          readonly property real onScreenY: sheet.y + y
+          topLeftRadius: 14
+          topRightRadius: 14
+          color: "black"
+
+          Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            // In the middle; lower when the tab is partly above the screen's edge.
+            y: Math.min(parent.height - height - 7, Math.max((parent.height - height) / 2, 6 - parent.onScreenY))
+            width: 76; height: 6; radius: 3
+            color: Qt.rgba(1, 1, 1, 0.5)
+          }
+        }
+
         // "Keyboard away" beside the touchpad's top right corner, where the touchpad-alone
         // layout has its buttons. The touch controller passes this spot through and the
         // service reports a tap (hideTaps); nothing here is clickable.
         Rectangle {
-          visible: root.oskState === 2
+          visible: root.oskState === 2 || keysWindow.lifting
           opacity: root.idle ? 0.35 : 1
           x: Math.round((root.padPx.x + root.padPx.width) * keysScreen.k) + 16
           y: Math.round(root.padPx.y * keysScreen.k)
@@ -776,9 +926,38 @@ Item {
           }
         }
 
+        // "Touchpad away" under it: the keyboard alone. Reported the same way.
+        Rectangle {
+          visible: root.oskState === 2 || keysWindow.lifting
+          opacity: root.idle ? 0.35 : 1
+          x: Math.round((root.padPx.x + root.padPx.width) * keysScreen.k) + 16
+          y: Math.round(root.padPx.y * keysScreen.k) + 72
+          width: 60
+          height: 60
+          radius: 14
+          color: Qt.rgba(1, 1, 1, 0.08)
+          border.width: 2
+          border.color: Qt.rgba(1, 1, 1, 0.16)
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "\u{F07F8}"      // md-trackpad; the font has no crossed-out one
+            color: Qt.rgba(1, 1, 1, 0.75)
+            font.family: Style.font.family
+            font.pixelSize: 28
+          }
+          Rectangle {             // the stroke through it, as on md-keyboard-off above
+            anchors.centerIn: parent
+            width: 34; height: 3; radius: 1.5
+            rotation: 45
+            color: Qt.rgba(1, 1, 1, 0.75)
+            border.width: 0
+          }
+        }
+
         // Touchpad outline and its two haptic click buttons, as on the docked touchpad.
         Rectangle {
-          visible: root.oskState === 2
+          visible: root.oskState === 2 || keysWindow.lifting
           opacity: root.idle ? 0.35 : 1
           x: Math.round(root.padPx.x * keysScreen.k)
           y: Math.round(root.padPx.y * keysScreen.k)
@@ -805,7 +984,142 @@ Item {
               bottomLeftRadius: index === 0 ? 12 : 0
               bottomRightRadius: index === 1 ? 12 : 0
               color: Qt.rgba(1, 1, 1, 0.10)
+
             }
+          }
+        }
+        }
+      }
+
+      // The pull tab on the keyboard at the bottom: drag it down and the keyboard goes
+      // along; let go early and it comes back, further (or with a flick) and it is gone.
+      // Pull it up instead and the touchpad comes with the keyboard: the full layout.
+      // In the full layout the same drag goes on from the grip above the top row of
+      // keys (topGrip, drawn with the keys: that surface covers this one).
+      // The surface covers the band and the tab above it and does not move, so the
+      // finger's place is steady; only the tab takes input.
+      PanelWindow {
+        id: kbTab
+        screen: keysScreen.modelData
+        // Up in the full layout as well, hidden under the keys' surface: appearing
+        // only when the keyboard lands at the bottom, it would fly in.
+        visible: keysScreen.shown && (root.atBottom || root.oskState === 2)
+        // What is free above the top row of keys (they start 40 panel px down).
+        readonly property int topGap: Math.round(40 * keysScreen.k)
+        readonly property int band: Math.round(root.keyboardPx * keysScreen.k)
+        readonly property int grip: 36
+        // The whole screen high: the tab goes down with the keyboard and up to the top.
+        readonly property int rise: Math.max(0, keysScreen.modelData.height - band)
+        anchors { bottom: true; left: true; right: true }
+        implicitHeight: keysScreen.modelData.height
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        mask: Region { item: kbHandle }
+        WlrLayershell.namespace: "yogabook-osk-tab"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+        Rectangle {
+          id: kbHandle
+          readonly property real onScreenY: y
+          width: 240
+          height: kbTab.grip
+          x: Math.round((kbTab.width - width) / 2)
+          // Up at the top only its foot shows, in that strip (see topGrip).
+          // In the full layout: where topGrip is, so it is there when that one goes.
+          y: Math.max(kbTab.topGap - kbTab.grip,
+                      (root.atBottom ? kbTab.height - kbTab.band : 0) - kbTab.grip + Math.round(root.kbOffset))
+          color: "black"
+          topLeftRadius: 14
+          topRightRadius: 14
+          opacity: root.idle ? 0.5 : 1
+
+          Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            // In the middle; lower when the tab is partly above the screen's edge.
+            y: Math.min(parent.height - height - 7, Math.max((parent.height - height) / 2, 6 - parent.onScreenY))
+            width: 76; height: 6; radius: 3
+            color: Qt.rgba(1, 1, 1, 0.5)
+          }
+
+          // The tab runs on under the keyboard's top edge: the two are separate
+          // surfaces and can be a few pixels apart for a frame while they move.
+          Rectangle {
+            visible: root.atBottom
+            x: 0; y: parent.height
+            width: parent.width; height: 16
+            color: "black"
+          }
+
+          MouseArea {
+            id: kbDrag
+            anchors.fill: parent
+            preventStealing: true
+            property bool held: false
+            property real grabY: 0
+            property real sampleY: 0
+            property real sampleT: 0
+            property real speed: 0      // px per ms, downwards
+
+            function sceneY(mouse) { return mapToItem(null, mouse.x, mouse.y).y }
+            function settle(away) {
+              if (away) { kbAway.to = kbTab.band; kbAway.start() }
+              else { kbBack.start(); root.releasePad("") }
+            }
+
+            function press(y, fromService) {
+              kbBack.stop(); kbAway.stop(); kbOpen.stop(); kbHalf.stop(); kbGiveUp.stop()
+              held = true
+              grabY = y - root.kbOffset
+              sampleY = y; sampleT = Date.now(); speed = 0
+              // The hold switches the touch controller off so the pointer comes
+              // through; a pull the service reports needs it on.
+              if (!fromService) root.holdPad()
+            }
+            Connections {
+              target: root
+              function onGripPullChanged() {
+                if (root.gripPull < 0) { kbDrag.release(); return }
+                if (root.oskState !== 2) return
+                if (!kbDrag.held) { if (root.gripPull > 0) return; kbDrag.press(0, true) }
+                kbDrag.move(root.gripPull * keysScreen.k)
+              }
+            }
+            function move(y) {
+              if (!held) return
+              var now = Date.now()
+              root.kbOffset = root.atBottom ? Math.max(-kbTab.rise, Math.min(kbTab.band, y - grabY))
+                                            : Math.max(0, Math.min(kbTab.rise, y - grabY))
+              if (now - sampleT >= 25) { speed = (y - sampleY) / (now - sampleT); sampleY = y; sampleT = now }
+            }
+            function release() {
+              if (!held) return
+              held = false
+              if (!root.atBottom) {
+                // The full layout: a third of the way down, or a flick, and the
+                // keyboard alone stays. A tap does nothing.
+                if (root.kbOffset > kbTab.rise * 0.3 || (root.kbOffset > 24 && Date.now() - sampleT < 150 && speed >= 0.6)) {
+                  kbHalf.to = kbTab.rise; kbHalf.start()
+                } else settle(false)
+                return
+              }
+              if (root.kbOffset < 0) {
+                // Up: a third of the way, or a flick, and the full layout opens.
+                var up = -root.kbOffset
+                if (up > kbTab.rise * 0.3 || (up > 24 && Date.now() - sampleT < 150 && speed <= -0.6)) {
+                  kbOpen.to = -kbTab.rise; kbOpen.start()
+                } else settle(false)
+                return
+              }
+              settle(root.kbOffset > kbTab.band * 0.3
+                     || (root.kbOffset > 24 && Date.now() - sampleT < 150 && speed >= 0.6))
+            }
+            function cancel() { if (held) { held = false; settle(false) } }
+
+            onPressed: function(mouse) { press(sceneY(mouse)) }
+            onPositionChanged: function(mouse) { move(sceneY(mouse)) }
+            onReleased: release()
+            onCanceled: cancel()
           }
         }
       }

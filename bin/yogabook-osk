@@ -3,30 +3,60 @@
 #   yogabook-osk [on|off|toggle]   no argument: print the current switch (on/off)
 #   yogabook-osk mode [touchpad|top|bottom|pad|pad-left|pad-right|pad@x,y]
 #                                  keyboard with the touchpad under it, the keyboard
-#                                  alone at the top or bottom, or the touchpad alone:
-#                                  in the middle (pad, windows stay above it) or in a
-#                                  bottom corner (pad-left/-right, over the windows),
-#                                  or dragged anywhere (pad@x,y: top left, fractions)
+#                                  alone at the top or bottom, or the touchpad alone,
+#                                  see-through over the windows: in a bottom corner
+#                                  (pad-left/-right) or dragged anywhere (pad@x,y: top
+#                                  left, fractions). pad: where it last was
 #   yogabook-osk collapse          touchpad over the windows -> a small tab on that
 #                                  edge (touchpad off); tapping the tab brings it back
 #   yogabook-osk touch | keys      Super+Shift+Alt+T / +K: add or remove the touchpad
 #                                  or the keyboard; both is the full layout
 #                                  (touchpad), the keyboard alone goes where it was
 #                                  last put (top/bottom), the touchpad alone is pad
+#   yogabook-osk voice             add or remove the dictation buttons: two buttons
+#                                  at the foot of the screen, no touchpad. Left
+#                                  starts and stops dictation, right is Enter
+#                                  (also: yogabook-osk mode voice)
 f=/var/lib/yogabook/osk-enabled
 m=/var/lib/yogabook/osk-mode
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/yogabook"
 kbpos_file="$state_dir/osk-keys-position"   # top | bottom: where the keyboard alone goes
-padpos_file="$state_dir/osk-pad-position"   # pad | pad-left | pad-right | pad@x,y: where the touchpad alone goes
+padpos_file="$state_dir/osk-pad-position"   # pad-left | pad-right | pad@x,y: where the touchpad alone goes
 # Folded-away touchpad: where it was (pad-left, pad-right, pad@x,y), for yogabook-rotate's tab.
 tab_file="${XDG_RUNTIME_DIR:-/tmp}/yogabook-pad-tab"
+# Keyboard opened from the dictation buttons: when it goes away again, the buttons
+# come back instead of an empty screen. Any choice of your own clears this.
+ret_file="${XDG_RUNTIME_DIR:-/tmp}/yogabook-osk-return"
 cur=$(cat "$f" 2>/dev/null || echo 0)
+# Turned (book posture, upside down) the keyboard cannot be used: the keys are fixed
+# on the panel and yogabook-rotate switches it off again at once. If the dictation
+# buttons are up then, they stay instead of going away. So asking for keys or the
+# touchpad does nothing while turned; the dictation buttons still work.
+orient=$(cat "${XDG_RUNTIME_DIR:-/tmp}/yogabook-orientation" 2>/dev/null || echo normal)
+[[ $orient =~ ^(left-up|right-up|bottom-up)$ ]] || orient=normal
+voice_mode() { [[ $orient == normal ]] && echo voice || echo "voice@$orient"; }
+if [[ $orient != normal ]]; then
+  cm=$(cat "$m" 2>/dev/null)
+  # Choosing another layout: refused (1, so that "mode bottom && on" stops).
+  [[ ${1:-} == mode && -n ${2:-} && ${2:-} != voice ]] && exit 1
+  [[ ${1:-} =~ ^(keys|touch)$ ]] && exit 0
+  [[ ${1:-} =~ ^(on|toggle)$ && $cur != 1 && $cm != voice* ]] && exit 0
+fi
 # Switching it yourself wins: do not restore it after a rotation (yogabook-rotate).
-[[ ${1:-} =~ ^(on|off|toggle|touch|keys)$ ]] && rm -f "$state_dir/osk-suspended"
+[[ ${1:-} =~ ^(on|off|toggle|touch|keys|voice)$ ]] && rm -f "$state_dir/osk-suspended"
+[[ -n ${1:-} && ! ${1:-} =~ ^(keys|voice-return)$ && ! ( $1 == mode && -z ${2:-} ) ]] && rm -f "$ret_file"
 # Any choice of your own other than folding away makes the tab redundant.
 [[ -n ${1:-} && $1 != collapse && ! ( $1 == mode && -z ${2:-} ) ]] && rm -f "$tab_file"
 
-pad_re='^pad(-left|-right|@[01](\.[0-9]+)?,[01](\.[0-9]+)?)?$'
+pad_re='^pad(-left|-right|@[01](\.[0-9]+)?,[01](\.[0-9]+)?)$'
+
+# Where the touchpad alone goes: where it last was, else the bottom right corner.
+# The earlier place in the middle (opaque, under the windows) is gone.
+pad_place() {
+  local p; p=$(cat "$padpos_file" 2>/dev/null)
+  [[ $p =~ $pad_re ]] && echo "$p" || echo pad-right
+}
+[[ ${1:-} == mode && ${2:-} == pad ]] && set -- mode "$(pad_place)"
 
 # What is on now: touchpad (t) and/or keyboard (k), from the switch and the mode.
 parts() {
@@ -34,6 +64,7 @@ parts() {
   [[ $cur == 1 ]] || { echo ""; return; }
   case $mode in
     touchpad) echo tk ;;
+    voice*) echo "" ;;
     pad*) echo t ;;
     top|bottom) echo k ;;
     *) echo tk ;;
@@ -46,7 +77,7 @@ apply_parts() {
   pos=$(cat "$kbpos_file" 2>/dev/null); [[ $pos == bottom ]] || pos=top
   case $want in
     "") echo 0 > "$f"; return ;;
-    t) p=$(cat "$padpos_file" 2>/dev/null); [[ $p =~ $pad_re ]] || p=pad; echo "$p" > "$m" ;;
+    t) pad_place > "$m" ;;
     k) echo "$pos" > "$m" ;;
     tk) echo touchpad > "$m" ;;
   esac
@@ -66,23 +97,41 @@ case ${1:-} in
     p=$(parts)
     t=${p//[^t]/}; k=${p//[^k]/}
     if [[ $1 == touch ]]; then [[ -n $t ]] && t="" || t=t; else [[ -n $k ]] && k="" || k=k; fi
+    if [[ $1 == keys ]]; then
+      if [[ -n $k && $cur == 1 && $(cat "$m" 2>/dev/null) == voice* ]]; then
+        echo voice > "$ret_file"            # keyboard added from the dictation buttons
+      elif [[ -z $t$k && -f $ret_file ]]; then
+        rm -f "$ret_file"; voice_mode > "$m"; echo 1 > "$f"; exit 0   # and back again
+      else
+        rm -f "$ret_file"
+      fi
+    fi
     apply_parts "$t$k" ;;
+  voice-return)
+    # The keyboard went away by its own close key (the service then only turns the
+    # switch off): back to the dictation buttons if it came from there.
+    [[ -f $ret_file && $cur == 0 && ! -f $state_dir/osk-suspended ]] || exit 0
+    rm -f "$ret_file"; voice_mode > "$m"; echo 1 > "$f" ;;
+  voice)
+    if [[ $cur == 1 && $(cat "$m" 2>/dev/null) == voice* ]]; then echo 0 > "$f"
+    else voice_mode > "$m"; echo 1 > "$f"; fi ;;
   "") [[ $cur == 1 ]] && echo on || echo off ;;
   on) echo 1 > "$f" ;;
   collapse)
     mode=$(cat "$m" 2>/dev/null)
-    [[ $cur == 1 && $mode =~ $pad_re && $mode != pad ]] || exit 0
+    [[ $cur == 1 && $mode =~ $pad_re ]] || exit 0
     echo "$mode" > "$tab_file"   # the tab first, then off: rotate reads it on "off"
     echo 0 > "$f" ;;
   off) echo 0 > "$f" ;;
   mode)
     case ${2:-} in
       "") cat "$m" 2>/dev/null || echo touchpad ;;
+      voice) voice_mode > "$m" ;;
       touchpad|top|bottom) echo "$2" > "$m" ;;
       *) if [[ $2 =~ $pad_re ]]; then echo "$2" > "$m"; else
-           echo "usage: yogabook-osk mode [touchpad|top|bottom|pad|pad-left|pad-right|pad@x,y]" >&2; exit 2
+           echo "usage: yogabook-osk mode [touchpad|top|bottom|voice|pad|pad-left|pad-right|pad@x,y]" >&2; exit 2
          fi ;;
     esac ;;
   toggle) [[ $cur == 1 ]] && echo 0 > "$f" || echo 1 > "$f" ;;
-  *) echo "usage: yogabook-osk [on|off|toggle|touch|keys|collapse|mode ...]" >&2; exit 2 ;;
+  *) echo "usage: yogabook-osk [on|off|toggle|touch|keys|voice|collapse|mode ...]" >&2; exit 2 ;;
 esac

@@ -1,20 +1,25 @@
 .pragma library
 
 // The bottom screen while the physical keyboard is off it, as one choice of four.
-var layouts = ["free", "pad", "keyboard", "both"]
+var layouts = ["free", "pad", "keyboard", "both", "voice"]
 var positions = ["top", "bottom"]
-var padPositions = ["pad-left", "pad", "pad-right"]   // the touchpad alone: corner, middle, corner
 
 // The choices of the position row for a layout (none: no row).
 function positionsFor(layout) {
-  return layout === "keyboard" ? positions : layout === "pad" ? padPositions : []
+  return layout === "keyboard" ? positions : []   // the touchpad alone is dragged to its place
 }
 
 // The layout the service's two settings (on/off, mode) add up to.
 function layoutOf(wanted, mode) {
   if (!wanted) return "free"
+  if (isVoice(mode)) return "voice"
   if (isPad(mode)) return "pad"
   return mode === "touchpad" ? "both" : "keyboard"
+}
+
+// The voice buttons: "voice", or "voice@<orientation>" while the laptop is turned.
+function isVoice(mode) {
+  return /^voice(@(left-up|right-up|bottom-up))?$/.test(mode)
 }
 
 function isPad(mode) {
@@ -24,14 +29,15 @@ function isPad(mode) {
 // The service mode for a layout; the keyboard alone and the touchpad alone sit
 // where they last sat.
 function modeFor(layout, keyboardPosition, padPosition) {
-  if (layout === "pad") return isPad(padPosition) ? padPosition : "pad"
+  if (layout === "pad") return isPad(padPosition) && padPosition !== "pad" ? padPosition : "pad-right"
   if (layout === "both") return "touchpad"
+  if (layout === "voice") return "voice"
   return keyboardPosition === "top" ? "top" : "bottom"
 }
 
 function cleanMode(text) {
   var m = String(text || "").trim()
-  return m === "top" || m === "bottom" || isPad(m) ? m : "touchpad"
+  return m === "top" || m === "bottom" || isVoice(m) || isPad(m) ? m : "touchpad"
 }
 
 function cleanLevel(text, fallback) {

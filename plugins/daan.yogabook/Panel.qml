@@ -13,6 +13,8 @@ import "Model.js" as Model
 //    The keys and the touchpad are drawn by the daan.yogabook-blackout service.
 //  - Haptics: tap intensity 0-3 in /var/lib/yogabook/haptics-level, set with
 //    ~/.local/bin/yogabook-haptics.
+//  - Voice: the layout with only two dictation buttons at the foot of the screen
+//    (osk-mode "voice"): left starts and stops dictation, right is Enter.
 //  - Rotation lock: ~/.local/bin/yogabook-rotate lock on|off; locked while
 //    $XDG_STATE_HOME/yogabook/rotation-locked exists (checked while the panel is open).
 // Opens from the bar, from `omarchy-shell daan.yogabook toggle` and from the
@@ -35,7 +37,7 @@ Panel {
   property bool oskWanted: false
   property string oskMode: "touchpad"   // touchpad | top | bottom | pad[-left|-right] (the user's choice)
   property string kbPos: "bottom"       // where the keyboard alone sits: top | bottom
-  property string padPos: "pad"         // where the touchpad alone sits: pad-left | pad | pad-right
+  property string padPos: "pad-right"   // where the touchpad alone sits: a corner, or where it was dragged
   readonly property string layout: Model.layoutOf(oskWanted, oskMode)
   readonly property var positionChoices: Model.positionsFor(layout)
   readonly property bool hasPosition: positionChoices.length > 0
@@ -261,8 +263,7 @@ Panel {
             }
           }
 
-          // Top or bottom for the keyboard alone; left, middle or right for the
-          // touchpad alone. Slides open instead of snapping.
+          // Top or bottom for the keyboard alone. Slides open instead of snapping.
           Item {
             width: parent.width
             clip: height < positionRow.implicitHeight
@@ -457,11 +458,27 @@ Panel {
           y: tile.name === "keyboard" && root.kbPos === "bottom" ? mini.height - 3 - height : 3
           color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.5)
         }
+        Row {           // the two voice buttons
+          visible: tile.name === "voice"
+          spacing: 2
+          x: Math.round((mini.width - width) / 2)
+          y: mini.height - 3 - height
+          Repeater {
+            model: 2
+            Rectangle {
+              width: Math.round(mini.width * 0.13)
+              height: Math.round((mini.height - 6) * 0.14)
+              radius: 2
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.8)
+            }
+          }
+        }
         Rectangle {     // the touchpad
           visible: tile.hasPad
           width: Math.round(mini.width * 0.38)
           height: Math.round((mini.height - 6) * 0.34)
-          x: Math.round((mini.width - width) / 2)
+          // under the keyboard in the middle; alone it floats, in a corner at first
+          x: tile.name === "pad" ? mini.width - 3 - width : Math.round((mini.width - width) / 2)
           y: mini.height - 3 - height
           color: "transparent"
           border.width: 1

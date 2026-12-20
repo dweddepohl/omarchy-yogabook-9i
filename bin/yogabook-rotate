@@ -294,7 +294,13 @@ apply() {
   # On-screen keyboard and rotation: the keys are fixed to the panel, so whoever
   # turns the laptop does not want a keyboard. Off in any orientation but normal,
   # back when the laptop is upright again (only if rotating turned it off).
-  if (( kb == 0 )); then
+  local oskmode; oskmode=$(cat "$OSK_MODE" 2>/dev/null)
+  if (( kb == 0 )) && [[ $oskmode == voice* ]]; then
+    # The dictation buttons are no keyboard: they turn along to the edge that is
+    # now the foot of the screen (the service puts them there on "voice@<orientation>").
+    local want=voice; [[ $o != normal ]] && want="voice@$o"
+    [[ $oskmode == "$want" ]] || echo "$want" >"$OSK_MODE"
+  elif (( kb == 0 )); then
     if [[ $o != normal && $(cat "$OSK_ENABLED" 2>/dev/null) == 1 ]]; then
       echo 0 >"$OSK_ENABLED" && touch "$OSK_SUSPENDED"
       ds=0   # the service closes the keyboard in a moment; do not count on it
@@ -439,7 +445,7 @@ sensor_orientation() {
 # belong there: no slide or fade animation, like Omarchy's bar. A rule set with
 # hyprctl eval is lost on a config reload, so it is set again then.
 layer_rules() {
-  hyprctl eval 'hl.layer_rule({ match = { namespace = "^yogabook-(osk|osk-reserve|blackout|touchpad)$" }, no_anim = true, animation = "none" })' >/dev/null 2>&1
+  hyprctl eval 'hl.layer_rule({ match = { namespace = "^yogabook-(osk|osk-reserve|osk-tab|blackout|touchpad)$" }, no_anim = true, animation = "none" })' >/dev/null 2>&1
 }
 
 # A floating window that is on no screen any more: back in view, centred on the

@@ -18,7 +18,6 @@
   "level.3": "Sterk",
   "rotation": "ROTATIE",
   "rotation.lock": "Rotatie vergrendelen",
-  "position.pad-left": "Links",
-  "position.pad": "Midden",
-  "position.pad-right": "Rechts"
+  "layout.voice": "Spraak",
+  "meta.voice": "Dicteerknoppen op het onderste scherm"
 }

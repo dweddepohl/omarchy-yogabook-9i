@@ -18,7 +18,6 @@
   "level.3": "Strong",
   "rotation": "ROTATION",
   "rotation.lock": "Lock rotation",
-  "position.pad-left": "Left",
-  "position.pad": "Middle",
-  "position.pad-right": "Right"
+  "layout.voice": "Voice",
+  "meta.voice": "Dictation buttons on the bottom screen"
 }
