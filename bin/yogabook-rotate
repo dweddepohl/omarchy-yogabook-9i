@@ -87,7 +87,7 @@ yoga_restore_top() {
 # screen is on (top | bottom), empty = not a tablet.
 TABLET_IN=355 TABLET_OUT=345
 TABLET_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-tablet"
-TABLET_FLIP=300000    # how far a screen must face up (raw; 1g is ~1000000)
+TABLET_FLIP=80000     # a slight tilt counts (~5 degrees), as long as it lasts a few seconds
 # The two tilt sensors: the first is in the top half, the second in the bottom half.
 mapfile -t ACCELS < <(for d in /sys/bus/iio/devices/iio:device*; do
   [[ $(cat "$d/name" 2>/dev/null) == accel_3d ]] && echo "$(readlink -f "$d" | grep -oE 'HID-SENSOR-[0-9a-fA-F]+\.[0-9]+' | cut -d. -f2) $d"; done | sort -n | cut -d' ' -f2)
@@ -110,8 +110,8 @@ tablet_wanted() {
   else (( a >= TABLET_IN )) || return 0; fi
   zt=$(cat "$ACCEL_TOP/in_accel_z_raw" 2>/dev/null); zb=$(cat "$ACCEL_BOTTOM/in_accel_z_raw" 2>/dev/null)
   [[ $zt =~ ^-?[0-9]+$ && $zb =~ ^-?[0-9]+$ ]] || { echo "${cur:-top}"; return; }
-  if (( zt < -TABLET_FLIP && zb > TABLET_FLIP )); then echo top
-  elif (( zb < -TABLET_FLIP && zt > TABLET_FLIP )); then echo bottom
+  if (( zt - zb < -2 * TABLET_FLIP )); then echo top
+  elif (( zb - zt < -2 * TABLET_FLIP )); then echo bottom
   else echo "${cur:-top}"; fi
 }
 
@@ -693,7 +693,7 @@ daemon() {
   flock -n "$lock" || { echo "already running" >&2; exit 0; }
 
   local pending="" line o rc sensor sensor_pid watcher_pid osk_pid kb kb_seen="" applied
-  local tab tab_seen="?" own own_seen=""
+  local tab tab_seen="?" tab_was tab_n=0 own own_seen=""
   layer_rules
   watch_reloads &
   watcher_pid=$!
@@ -743,15 +743,17 @@ daemon() {
         # Only once that has lasted a tick. In tablet posture the screen rotates by
         # its own sensor, not by iio-sensor-proxy's.
         tab=$(tablet_wanted)
-        if [[ $tab != "$(cat "$TABLET_FILE" 2>/dev/null)" ]]; then
-          if [[ $tab == "$tab_seen" ]]; then
+        tab_was=$(cat "$TABLET_FILE" 2>/dev/null)
+        if [[ $tab != "$tab_was" ]]; then
+          [[ $tab == "$tab_seen" ]] && (( ++tab_n )) || tab_n=0
+          if (( tab_n >= 1 )) && { [[ -z $tab || -z $tab_was ]] || (( tab_n >= 3 )); }; then
             o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
             [[ -n $tab || -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
             apply "$o"
           fi
           tab_seen=$tab
         else
-          tab_seen="?"
+          tab_seen="?" tab_n=0
           if [[ -n $tab && ! -f $LOCK_FILE ]]; then
             o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
             own=$(panel_orientation "$tab" "$o")
