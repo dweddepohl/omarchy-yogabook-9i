@@ -54,6 +54,11 @@ below).
 whoever sits across from you. `yogabook-rotate yoga on|off|auto`; `auto` turns it on by
 itself while the laptop stands as a tent (hinge past flat) and off again afterwards.
 
+**Tablet posture**: folded all the way round (hinge at 360 degrees), the screen that
+faces down goes off, with its pen and touch, and its workspaces move to the screen that
+faces up, which rotates by its own tilt sensor. Turn the tablet over and the screens
+swap; open it again and everything goes back.
+
 **Speakers that sound right**: out of the box Linux takes this laptop's audio for a
 Legion gaming laptop, and the speakers lose nearly everything above 4 kHz: muffled, like
 someone talking in a box. One driver option fixes it (measured flat to 16 kHz again, and

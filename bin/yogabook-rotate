@@ -24,6 +24,9 @@
 #                                          bar hides meanwhile. Again: back as it was.
 #   yogabook-rotate status
 #
+# Tablet posture (the hinge all the way round, 360 degrees): the screen that faces
+# down goes off, with pen and touch; the other one rotates by its own sensor.
+#
 # Keyboard on the bottom screen (keyboard_position from lenovo-yb9-kbdock):
 #   top position    -> the bottom screen becomes the virtual touchpad (yogabook-touchpad)
 #   bottom position -> bottom screen on, windows only in the strip above the keyboard
@@ -76,6 +79,54 @@ yoga_restore_top() {
   fi
   [[ -n $focused ]] && cmds+="hl.dispatch(hl.dsp.focus({ monitor = \"$focused\" }))"
   [[ -n $cmds ]] && hyprctl eval "$cmds" >/dev/null
+}
+
+# Tablet posture: the hinge all the way round (360 degrees), the two screens back to
+# back. The screen that faces down goes off, with pen and touch; the other one
+# rotates by its own tilt sensor. Wider to leave than to enter. In the file: which
+# screen is on (top | bottom), empty = not a tablet.
+TABLET_IN=355 TABLET_OUT=345
+TABLET_FILE="${XDG_RUNTIME_DIR:-/tmp}/yogabook-tablet"
+TABLET_FLIP=300000    # how far a screen must face up (raw; 1g is ~1000000)
+# The two tilt sensors: the first is in the top half, the second in the bottom half.
+mapfile -t ACCELS < <(for d in /sys/bus/iio/devices/iio:device*; do
+  [[ $(cat "$d/name" 2>/dev/null) == accel_3d ]] && echo "$(readlink -f "$d" | grep -oE 'HID-SENSOR-[0-9a-fA-F]+\.[0-9]+' | cut -d. -f2) $d"; done | sort -n | cut -d' ' -f2)
+ACCEL_TOP=${ACCELS[0]:-} ACCEL_BOTTOM=${ACCELS[1]:-}
+
+# Which screen should be on in tablet posture (top | bottom), or nothing when the
+# laptop is not a tablet. A screen faces up when its z is clearly negative and the
+# other one's clearly positive; on its edge it stays as it was.
+tablet_wanted() {
+  local a cur zt zb
+  # To try it without folding: top or bottom in this file (remove it to go back).
+  local try; try=$(cat "${XDG_RUNTIME_DIR:-/tmp}/yogabook-tablet-test" 2>/dev/null)
+  [[ $try == top || $try == bottom ]] && { echo "$try"; return; }
+  a=$(cat "$HINGE_FILE" 2>/dev/null); cur=$(cat "$TABLET_FILE" 2>/dev/null)
+  [[ $a =~ ^[0-9]+$ && -n $ACCEL_BOTTOM ]] || return 0
+  (( $(kb_position) == 0 )) || return 0
+  if [[ -n $cur ]]; then (( a >= TABLET_OUT )) || return 0
+  else (( a >= TABLET_IN )) || return 0; fi
+  zt=$(cat "$ACCEL_TOP/in_accel_z_raw" 2>/dev/null); zb=$(cat "$ACCEL_BOTTOM/in_accel_z_raw" 2>/dev/null)
+  [[ $zt =~ ^-?[0-9]+$ && $zb =~ ^-?[0-9]+$ ]] || { echo "${cur:-top}"; return; }
+  if (( zt < -TABLET_FLIP && zb > TABLET_FLIP )); then echo top
+  elif (( zb < -TABLET_FLIP && zt > TABLET_FLIP )); then echo bottom
+  else echo "${cur:-top}"; fi
+}
+
+# The orientation of one screen from its own sensor ($1 = top | bottom), the way
+# iio-sensor-proxy works it out; lying flat it is $2.
+panel_orientation() {
+  local d=$ACCEL_TOP; [[ $1 == bottom ]] && d=$ACCEL_BOTTOM
+  awk -v x="$(cat "$d/in_accel_x_raw" 2>/dev/null)" -v y="$(cat "$d/in_accel_y_raw" 2>/dev/null)" \
+      -v z="$(cat "$d/in_accel_z_raw" 2>/dev/null)" -v prev="$2" 'BEGIN {
+    if (x == "" || y == "" || z == "") { print prev; exit }
+    deg = 57.29578
+    p = atan2(x, sqrt(y * y + z * z)) * deg; l = atan2(y, sqrt(x * x + z * z)) * deg
+    ap = p < 0 ? -p : p; al = l < 0 ? -l : l
+    if (ap > 35 && al > 35) print prev
+    else if (ap > 35) print (p > 0 ? "left-up" : "right-up")
+    else if (al > 35) print (l > 0 ? "bottom-up" : "normal")
+    else print prev }'
 }
 
 # The Yoga mode setting: off, on or auto.
@@ -290,7 +341,13 @@ apply() {
   # keyboard with touchpad): there is no picture to share then.
   local yoga=0
   local yoga_want; yoga_want=$(yoga_wanted)
-  if (( yoga_want )) && (( kb != 1 )) && [[ $ds != 0osk ]]; then yoga=1; o=normal; fi
+  # Tablet posture comes first: one screen on, by its own sensor (unless rotation
+  # is locked). If the other screen was on a moment ago, the old orientation is not its own.
+  local tablet tablet_was; tablet=$(tablet_wanted); tablet_was=$(cat "$TABLET_FILE" 2>/dev/null)
+  if [[ -n $tablet ]]; then
+    local prev=$o; [[ $tablet == "$tablet_was" ]] || prev=normal
+    [[ -f $LOCK_FILE && $tablet == "$tablet_was" ]] || o=$(panel_orientation "$tablet" "$prev")
+  elif (( yoga_want )) && (( kb != 1 )) && [[ $ds != 0osk ]]; then yoga=1; o=normal; fi
   # On-screen keyboard and rotation: the keys are fixed to the panel, so whoever
   # turns the laptop does not want a keyboard. Off in any orientation but normal,
   # back when the laptop is upright again (only if rotating turned it off).
@@ -301,10 +358,10 @@ apply() {
     local want=voice; [[ $o != normal ]] && want="voice@$o"
     [[ $oskmode == "$want" ]] || echo "$want" >"$OSK_MODE"
   elif (( kb == 0 )); then
-    if [[ $o != normal && $(cat "$OSK_ENABLED" 2>/dev/null) == 1 ]]; then
+    if [[ $o != normal || $tablet == top ]] && [[ $(cat "$OSK_ENABLED" 2>/dev/null) == 1 ]]; then
       echo 0 >"$OSK_ENABLED" && touch "$OSK_SUSPENDED"
       ds=0   # the service closes the keyboard in a moment; do not count on it
-    elif [[ $o == normal && -f $OSK_SUSPENDED ]]; then
+    elif [[ $o == normal && $tablet != top && -f $OSK_SUSPENDED ]]; then
       rm -f "$OSK_SUSPENDED"
       echo 1 >"$OSK_ENABLED"
     fi
@@ -318,6 +375,8 @@ apply() {
   local ox oy
   read -r ox oy < <(pair_origin)
   p1=$(shift_pos "$p1" "$ox" "$oy") p2=$(shift_pos "$p2" "$ox" "$oy")
+  # Tablet: the one screen that is on sits where the pair begins.
+  [[ -n $tablet ]] && p1="${ox}x${oy}" p2="${ox}x${oy}"
   TOUCHPAD_PARK=$(park_pos "$ox" "$oy")
 
   local bottom_monitor bottom_on=true reserved=0 blackout="off"
@@ -343,8 +402,14 @@ apply() {
   (( kb == 1 )) && blackout="touchpad $(touchpad_rect)"
   # Black area / touchpad outline (plugin daan.yogabook-blackout). First, before the
   # screens change: otherwise the desktop shows for a moment while switching.
+  [[ $tablet == top ]] && blackout="off"
   echo "$blackout" >"$BLACKOUT_FILE"
-  if (( kb == 1 )) || [[ $ds == 0osk ]]; then
+  if [[ $tablet == top ]]; then
+    # Tablet with the bottom screen facing down: off, with pen and touch. Omarchy
+    # moves its workspaces to the top screen and back, as for an unplugged screen.
+    bottom_monitor="hl.monitor({ output = \"eDP-2\", disabled = true })"
+    bottom_on=false
+  elif (( kb == 1 )) || [[ $ds == 0osk ]]; then
     # Virtual touchpad (yogabook-touchpad service), or the on-screen keyboard with the
     # touchpad under it: the screen stays on for the outline, but away from eDP-1 so
     # the pointer cannot go there.
@@ -391,27 +456,49 @@ apply() {
   # The top screen: its own picture, or in Yoga mode that of the bottom one, turned
   # half a turn. Pen and finger on the top screen then point into that shared
   # picture, so they too are turned half a turn and mapped to the bottom screen.
-  local top_monitor top_output=eDP-1 top_ti=$ti
-  if (( yoga )); then
-    top_monitor="hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $(( (t1 + 2) % 4 )), mirror = \"eDP-2\" })"
+  local top_monitor top_output=eDP-1 top_ti=$ti top_enabled=""
+  if [[ $tablet == bottom ]]; then
+    # Tablet with the top screen facing down: off, with pen and touch.
+    top_monitor="hl.monitor({ output = \"eDP-1\", disabled = true })"
+    top_enabled=", enabled = false"
+  elif [[ $tablet_was == bottom ]]; then
+    top_enabled=", enabled = true"
+  fi
+  if [[ $tablet == bottom ]]; then :
+  elif (( yoga )); then
+    top_monitor="hl.monitor({ output = \"eDP-1\", disabled = false, mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $(( (t1 + 2) % 4 )), mirror = \"eDP-2\" })"
     top_output=eDP-2 top_ti=$(( (ti + 2) % 4 ))
   else
-    top_monitor="hl.monitor({ output = \"eDP-1\", mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $t1, mirror = \"\" })"
+    top_monitor="hl.monitor({ output = \"eDP-1\", disabled = false, mode = \"$MODE\", position = \"$p1\", scale = $SCALE, transform = $t1, mirror = \"\" })"
   fi
 
   (( yoga )) && yoga_save_top
+  # The top screen goes off or comes back: the bottom one, which you are looking
+  # at, keeps showing what it showed (the moving workspaces would pull the view along).
+  local keep_view=""
+  if [[ $tablet != "$tablet_was" ]] && [[ $tablet == bottom || $tablet_was == bottom ]]; then
+    keep_view=$(hyprctl monitors -j | jq -r '.[] | select(.name == "eDP-2") | .activeWorkspace.id // empty')
+  fi
   # One eval: both screens, pens and touchscreens at once.
   hyprctl eval "
     $guard
     $touchpad_on
     $top_monitor
     $bottom_monitor
-    hl.device({ name = \"$DEV-stylus-top\", output = \"$top_output\", transform = $top_ti })
-    hl.device({ name = \"$DEV-touchscreen-top\", output = \"$top_output\", transform = $top_ti })
+    hl.device({ name = \"$DEV-stylus-top\", output = \"$top_output\", transform = $top_ti$top_enabled })
+    hl.device({ name = \"$DEV-touchscreen-top\", output = \"$top_output\", transform = $top_ti$top_enabled })
     hl.device({ name = \"$DEV-stylus-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
     hl.device({ name = \"$DEV-touchscreen-bottom\", output = \"eDP-2\", transform = $ti, enabled = $bottom_on })
   " >/dev/null
   (( yoga )) || yoga_restore_top
+  if [[ $keep_view =~ ^[0-9]+$ ]]; then
+    sleep 0.4   # Omarchy redistributes the workspaces first
+    hyprctl eval "local w = hl.get_workspace($keep_view)
+      if w and w.monitor and w.monitor.name == 'eDP-2' then
+        hl.dispatch(hl.dsp.focus({ monitor = 'eDP-2' }))
+        hl.dispatch(hl.dsp.focus({ workspace = '$keep_view' }))
+      end" >/dev/null
+  fi
   span_refit
   rescue_offscreen
   # Screen free again (no longer parked): the moved windows go back.
@@ -425,6 +512,7 @@ apply() {
   echo "$o" >"$CURRENT_FILE"   # the sensor orientation, to return to when the keyboard comes off
   echo "$ds" >"$DOCK_APPLIED_FILE"
   echo "$yoga_want" >"$YOGA_ACTIVE_FILE"
+  echo "$tablet" >"$TABLET_FILE"
 }
 
 kb_message() {
@@ -595,6 +683,7 @@ daemon() {
   flock -n "$lock" || { echo "already running" >&2; exit 0; }
 
   local pending="" line o rc sensor sensor_pid watcher_pid osk_pid kb kb_seen="" applied
+  local tab tab_seen="?" own own_seen=""
   layer_rules
   watch_reloads &
   watcher_pid=$!
@@ -640,11 +729,31 @@ daemon() {
           [[ -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
           apply "$o"
         fi
+        # Tablet posture: into it, out of it, or turned over (the other screen up).
+        # Only once that has lasted a tick. In tablet posture the screen rotates by
+        # its own sensor, not by iio-sensor-proxy's.
+        tab=$(tablet_wanted)
+        if [[ $tab != "$(cat "$TABLET_FILE" 2>/dev/null)" ]]; then
+          if [[ $tab == "$tab_seen" ]]; then
+            o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
+            [[ -n $tab || -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
+            apply "$o"
+          fi
+          tab_seen=$tab
+        else
+          tab_seen="?"
+          if [[ -n $tab && ! -f $LOCK_FILE ]]; then
+            o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
+            own=$(panel_orientation "$tab" "$o")
+            if [[ $own != "$o" && $own == "$own_seen" ]]; then apply "$own"; fi
+            own_seen=$own
+          fi
+        fi
         # A window that is nowhere in view any more (however it got there): back.
         (( ++ticks % 5 == 0 )) && rescue_offscreen gone
         # No new change for SETTLE seconds: rotate now.
         if [[ -n $pending ]]; then
-          if [[ ! -f $LOCK_FILE && $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) != 1 && $pending != "$(cat "$CURRENT_FILE" 2>/dev/null)" ]]; then
+          if [[ ! -f $LOCK_FILE && $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) != 1 && -z $(cat "$TABLET_FILE" 2>/dev/null) && $pending != "$(cat "$CURRENT_FILE" 2>/dev/null)" ]]; then
             apply "$pending"
           fi
           pending=""
@@ -709,6 +818,7 @@ case "${1:-status}" in
     echo "sensor: $(sensor_orientation || echo unknown)"
     echo "locked: $([[ -f $LOCK_FILE ]] && echo yes || echo no)"
     echo "yoga mode: $(yoga_setting) (now $([[ $(cat "$YOGA_ACTIVE_FILE" 2>/dev/null) == 1 ]] && echo on || echo off), hinge $(cat "$HINGE_FILE" 2>/dev/null || echo ?) degrees)"
+    echo "tablet: $(t=$(cat "$TABLET_FILE" 2>/dev/null); case $t in top) echo "yes, top screen on" ;; bottom) echo "yes, bottom screen on" ;; *) echo no ;; esac) (would be: $(tablet_wanted | grep . || echo no); z top $(cat "$ACCEL_TOP/in_accel_z_raw" 2>/dev/null), bottom $(cat "$ACCEL_BOTTOM/in_accel_z_raw" 2>/dev/null))"
     echo "keyboard: $(kb_position) (applied: $(cat "$DOCK_APPLIED_FILE" 2>/dev/null || echo ?)) [0=off 1=top 2=bottom; 0osk/0pad/0top/0bot = on-screen keyboard and touchpad]"
     ;;
   *) sed -n '2,32p' "$0"; exit 1 ;;
