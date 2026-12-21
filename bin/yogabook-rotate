@@ -98,6 +98,8 @@ ACCEL_TOP=${ACCELS[0]:-} ACCEL_BOTTOM=${ACCELS[1]:-}
 # other one's clearly positive; on its edge it stays as it was.
 tablet_wanted() {
   local a cur zt zb
+  # (apply forces the step in between with this when turning over)
+  [[ -n ${TABLET_FORCE+x} ]] && { echo "$TABLET_FORCE"; return; }
   # To try it without folding: top or bottom in this file (remove it to go back).
   local try; try=$(cat "${XDG_RUNTIME_DIR:-/tmp}/yogabook-tablet-test" 2>/dev/null)
   [[ $try == top || $try == bottom ]] && { echo "$try"; return; }
@@ -344,6 +346,14 @@ apply() {
   # Tablet posture comes first: one screen on, by its own sensor (unless rotation
   # is locked). If the other screen was on a moment ago, the old orientation is not its own.
   local tablet tablet_was; tablet=$(tablet_wanted); tablet_was=$(cat "$TABLET_FILE" 2>/dev/null)
+  # Turning over takes two steps: first both screens on, so the workspaces are
+  # back where they belong, then the other screen off. In one go the workspace
+  # numbering gets mixed up.
+  if [[ -n $tablet && -n $tablet_was && $tablet != "$tablet_was" ]]; then
+    TABLET_FORCE="" apply "$o"
+    sleep 1
+    tablet_was=""
+  fi
   if [[ -n $tablet ]]; then
     local prev=$o; [[ $tablet == "$tablet_was" ]] || prev=normal
     [[ -f $LOCK_FILE && $tablet == "$tablet_was" ]] || o=$(panel_orientation "$tablet" "$prev")
