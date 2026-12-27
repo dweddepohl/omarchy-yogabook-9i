@@ -98,8 +98,6 @@ ACCEL_TOP=${ACCELS[0]:-} ACCEL_BOTTOM=${ACCELS[1]:-}
 # other one's clearly positive; on its edge it stays as it was.
 tablet_wanted() {
   local a cur zt zb
-  # (apply forces the step in between with this when turning over)
-  [[ -n ${TABLET_FORCE+x} ]] && { echo "$TABLET_FORCE"; return; }
   # To try it without folding: top or bottom in this file (remove it to go back).
   local try; try=$(cat "${XDG_RUNTIME_DIR:-/tmp}/yogabook-tablet-test" 2>/dev/null)
   [[ $try == top || $try == bottom ]] && { echo "$try"; return; }
@@ -345,13 +343,18 @@ apply() {
   local yoga_want; yoga_want=$(yoga_wanted)
   # Tablet posture comes first: one screen on, by its own sensor (unless rotation
   # is locked). If the other screen was on a moment ago, the old orientation is not its own.
-  local tablet tablet_was; tablet=$(tablet_wanted); tablet_was=$(cat "$TABLET_FILE" 2>/dev/null)
+  # Only the daemon decides on tablet posture, once the reading has held for a few
+  # seconds (TABLET_FORCE). Every other call keeps what was there: otherwise a stray
+  # hinge reading switches a screen off and the very next call switches it back on,
+  # which Hyprland does not survive.
+  local tablet tablet_was; tablet_was=$(cat "$TABLET_FILE" 2>/dev/null)
+  if [[ -n ${TABLET_FORCE+x} ]]; then tablet=$TABLET_FORCE; else tablet=$tablet_was; fi
   # Turning over takes two steps: first both screens on, so the workspaces are
   # back where they belong, then the other screen off. In one go the workspace
   # numbering gets mixed up.
   if [[ -n $tablet && -n $tablet_was && $tablet != "$tablet_was" ]]; then
     TABLET_FORCE="" apply "$o"
-    sleep 1
+    sleep 2
     tablet_was=""
   fi
   if [[ -n $tablet ]]; then
@@ -697,7 +700,7 @@ daemon() {
   flock -n "$lock" || { echo "already running" >&2; exit 0; }
 
   local pending="" line o rc sensor sensor_pid watcher_pid osk_pid kb kb_seen="" applied
-  local tab tab_seen="?" tab_was tab_n=0 own own_seen=""
+  local tab tab_seen="?" tab_was tab_n=0 tab_need tab_at=0 own own_seen=""
   layer_rules
   watch_reloads &
   watcher_pid=$!
@@ -750,10 +753,14 @@ daemon() {
         tab_was=$(cat "$TABLET_FILE" 2>/dev/null)
         if [[ $tab != "$tab_was" ]]; then
           [[ $tab == "$tab_seen" ]] && (( ++tab_n )) || tab_n=0
-          if (( tab_n >= 1 )) && { [[ -z $tab || -z $tab_was ]] || (( tab_n >= 3 )); }; then
+          # Into it or turning over: the same four ticks in a row. Out of it: two.
+          # And never within five seconds of the previous change.
+          tab_need=3; [[ -z $tab ]] && tab_need=1
+          if (( tab_n >= tab_need && SECONDS - tab_at >= 5 )); then
+            tab_at=$SECONDS
             o=$(cat "$CURRENT_FILE" 2>/dev/null || echo normal)
             [[ -n $tab || -f $LOCK_FILE ]] || o=$(sensor_orientation || echo "$o")
-            apply "$o"
+            TABLET_FORCE=$tab apply "$o"
           fi
           tab_seen=$tab
         else
