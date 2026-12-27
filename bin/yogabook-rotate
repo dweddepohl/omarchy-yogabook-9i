@@ -522,6 +522,10 @@ apply() {
   echo "$o" >"$CURRENT_FILE"   # the sensor orientation, to return to when the keyboard comes off
   echo "$ds" >"$DOCK_APPLIED_FILE"
   echo "$yoga_want" >"$YOGA_ACTIVE_FILE"
+  # Record every change of tablet posture, with the readings at that moment.
+  if [[ $tablet != "$(cat "$TABLET_FILE" 2>/dev/null)" ]]; then
+    echo "$(date '+%F %T') tablet '$(cat "$TABLET_FILE" 2>/dev/null)' -> '$tablet' hinge=$(cat "$HINGE_FILE" 2>/dev/null) kb=$kb dock=$ds z_top=$(cat "$ACCEL_TOP/in_accel_z_raw" 2>/dev/null) z_bottom=$(cat "$ACCEL_BOTTOM/in_accel_z_raw" 2>/dev/null)" >>"$STATE_DIR/tablet.log"
+  fi
   echo "$tablet" >"$TABLET_FILE"
 }
 
